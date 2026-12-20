@@ -11,18 +11,17 @@
 //! 打包器（`pack`）把一堆 `.o` 按行号拼起来、回填 rel32、补上前言尾声，
 //! 得到可以直接映射执行的 `.bfx`。
 //!
-//! ## `.o` 布局（小端）
+//! ## `.o` 布局
+//!
+//! **标准 COFF**（Windows x64 目标文件，也就是 MSVC 的 `.obj` 格式），
+//! 不是自定义容器：`dumpbin /headers` `dumpbin /symbols` `dumpbin /relocations`
+//! 都能直接读，`link.exe` 也认。细节见 [`crate::coff`]：
 //!
 //! ```text
-//!   magic  "BFO2"            4 字节
-//!   line            u32      这条目标文件对应第几条 IR
-//!   code_len        u32
-//!   reloc_count     u32
-//!   code            code_len 字节
-//!   relocs          reloc_count × { u32 at; u32 target; u8 kind }
-//!                            kind: 0 = 跳到第 target 条 IR
-//!                                  1 = call 控制台 lib 的 putchar
-//!                                  2 = call 控制台 lib 的 getchar
+//!   IMAGE_FILE_HEADER   Machine = 0x8664
+//!   .text               这条指令的机器码（CODE|EXECUTE|READ|ALIGN_16）
+//!   .bfmeta             4 字节行号
+//!   重定位              IMAGE_REL_AMD64_REL32，符号名 bf$NNNN / __bf_putchar / __bf_getchar
 //! ```
 //!
 //! ## `.bfx` 布局（小端）
@@ -38,30 +37,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::mc::{self, Chunk, Reloc, RelocKind};
+use crate::mc::{self, Chunk};
+use crate::coff;
 
-const OBJ_MAGIC: &[u8; 4] = b"BFO2";
-const OBJ_MAGIC_V1: &[u8; 4] = b"BFO1";
 const IMG_MAGIC: &[u8; 4] = b"BFX1";
-
-const RELOC_SIZE: usize = 9;
-
-fn kind_to_byte(k: RelocKind) -> u8 {
-    match k {
-        RelocKind::Line => 0,
-        RelocKind::Putchar => 1,
-        RelocKind::Getchar => 2,
-    }
-}
-
-fn byte_to_kind(b: u8) -> Result<RelocKind, String> {
-    match b {
-        0 => Ok(RelocKind::Line),
-        1 => Ok(RelocKind::Putchar),
-        2 => Ok(RelocKind::Getchar),
-        _ => Err(format!("不认识的重定位类型: {b}")),
-    }
-}
 
 fn rd_u32(b: &[u8], at: usize) -> Result<u32, String> {
     b.get(at..at + 4)
@@ -69,54 +48,16 @@ fn rd_u32(b: &[u8], at: usize) -> Result<u32, String> {
         .ok_or_else(|| format!("目标文件被截断（需要第 {at} 字节之后的 4 字节）"))
 }
 
-// ---- 单个目标文件 ----
+// ---- 单个目标文件（标准 COFF，见 crate::coff）----
 
+/// 一条 IR 指令 -> 一个标准 COFF 目标文件
 pub fn encode(ch: &Chunk) -> Vec<u8> {
-    let mut v = Vec::with_capacity(16 + ch.code.len() + ch.relocs.len() * RELOC_SIZE);
-    v.extend_from_slice(OBJ_MAGIC);
-    v.extend_from_slice(&ch.line.to_le_bytes());
-    v.extend_from_slice(&(ch.code.len() as u32).to_le_bytes());
-    v.extend_from_slice(&(ch.relocs.len() as u32).to_le_bytes());
-    v.extend_from_slice(&ch.code);
-    for r in &ch.relocs {
-        v.extend_from_slice(&r.at.to_le_bytes());
-        v.extend_from_slice(&r.target.to_le_bytes());
-        v.push(kind_to_byte(r.kind));
-    }
-    v
+    coff::encode(ch)
 }
 
+/// 标准 COFF 目标文件 -> 一条 IR 指令
 pub fn decode(b: &[u8]) -> Result<Chunk, String> {
-    if b.len() < 16 || &b[0..4] != OBJ_MAGIC {
-        if b.len() >= 4 && &b[0..4] == OBJ_MAGIC_V1 {
-            return Err("这是旧版 BFO1 目标文件，请重新汇编（Assemble）".to_string());
-        }
-        return Err("不是目标文件（magic 不是 BFO2）".to_string());
-    }
-    let line = rd_u32(b, 4)?;
-    let code_len = rd_u32(b, 8)? as usize;
-    let reloc_count = rd_u32(b, 12)? as usize;
-
-    let code_at = 16;
-    let code_end = code_at + code_len;
-    if b.len() < code_end + reloc_count * RELOC_SIZE {
-        return Err(format!("目标文件被截断（第 {line} 条）"));
-    }
-    let code = b[code_at..code_end].to_vec();
-
-    let mut relocs = Vec::with_capacity(reloc_count);
-    for i in 0..reloc_count {
-        let at = rd_u32(b, code_end + i * RELOC_SIZE)?;
-        let target = rd_u32(b, code_end + i * RELOC_SIZE + 4)?;
-        let kind = byte_to_kind(b[code_end + i * RELOC_SIZE + 8])?;
-        relocs.push(Reloc { at, kind, target });
-    }
-
-    Ok(Chunk {
-        line,
-        code,
-        relocs,
-    })
+    coff::decode(b)
 }
 
 fn obj_name(line: u32) -> String {
@@ -224,6 +165,7 @@ pub fn run_image_file(path: &Path) -> Result<i32, String> {
 mod tests {
     use super::*;
     use crate::compile;
+    use crate::mc::{Reloc, RelocKind};
 
     #[test]
     fn obj_roundtrip() {
@@ -238,25 +180,31 @@ mod tests {
     }
 
     #[test]
-    fn obj_layout_numbers() {
+    fn obj_is_standard_coff() {
         let ch = Chunk {
             line: 7,
-            code: vec![1, 2, 3],
+            code: vec![0x0F, 0x84, 0, 0, 0, 0],
             relocs: vec![Reloc {
-                at: 1,
+                at: 3,
                 kind: RelocKind::Line,
                 target: 4,
             }],
         };
         let b = encode(&ch);
-        assert_eq!(&b[0..4], b"BFO2");
-        assert_eq!(b.len(), 16 + 3 + RELOC_SIZE);
-        assert_eq!(u32::from_le_bytes([b[4], b[5], b[6], b[7]]), 7);
-        assert_eq!(b[16 + 3 + 8], 0, "kind 0 = 跳到 IR 行");
+        // IMAGE_FILE_HEADER：Machine = 0x8664、两个节、无可选头
+        assert_eq!(&b[0..2], &[0x64, 0x86], "Machine 必须是 AMD64");
+        assert_eq!(u16::from_le_bytes([b[2], b[3]]), 2, ".text + .bfmeta");
+        assert_eq!(u16::from_le_bytes([b[16], b[17]]), 0, "SizeOfOptionalHeader=0");
+        assert_eq!(&b[20..25], b".text");
+        // 行号在 .bfmeta 里，能读回来
+        let back = decode(&b).unwrap();
+        assert_eq!(back.line, 7);
+        assert_eq!(back.code, ch.code);
+        assert_eq!(back.relocs, ch.relocs);
     }
 
     #[test]
-    fn old_bfo1_is_rejected_with_hint() {
+    fn legacy_container_is_rejected_with_hint() {
         let mut b = encode(&Chunk {
             line: 0,
             code: vec![0x90],

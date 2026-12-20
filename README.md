@@ -174,21 +174,41 @@ IR:
   回填所有 rel32 → 补前言与尾声 → 写出 `.bfx`
 - **执行**：`VirtualAlloc(PAGE_EXECUTE_READWRITE)` → 拷贝 → `FlushInstructionCache` → 当函数指针调用 → `VirtualFree`
 
-### 目标文件 `.o`（小端）
+### 目标文件 `.o`（标准 COFF，Windows x64）
+
+不是自定义容器，**就是 MSVC 的 `.obj` 那套标准 COFF**：`dumpbin /headers`、`dumpbin /symbols`、
+`dumpbin /relocations` 都能直接读，`link.exe` 也认（`File Type: COFF OBJECT`）。
 
 ```text
-magic "BFO2"     4 字节
-line             u32   这条目标文件对应第几条 IR
-code_len         u32
-reloc_count      u32
-code             code_len 字节
-relocs           reloc_count × { u32 at; u32 target; u8 kind }
-                 kind 0 = 跳到第 target 条 IR
-                 kind 1 = call 控制台 lib 的 __bf_putchar
-                 kind 2 = call 控制台 lib 的 __bf_getchar
+IMAGE_FILE_HEADER   20 字节   Machine 0x8664 (x64)，NumberOfSections 2，SizeOfOptionalHeader 0
+节 1  .text          40 字节头  CNT_CODE | MEM_EXECUTE | MEM_READ | ALIGN_16
+节 2  .bfmeta        40 字节头  CNT_INITIALIZED_DATA | MEM_READ | ALIGN_16，内容是 4 字节行号
+.text 原始数据
+.bfmeta 原始数据（u32 line）
+.text 重定位表       每条 10 字节 { VirtualAddress u32; SymbolTableIndex u32; Type u16 }
+                     Type 一律 IMAGE_REL_AMD64_REL32 (0x0004)
+符号表               每条 18 字节、无 aux、StorageClass = EXTERNAL（2）
+字符串表             以 u32 长度开头，超过 8 字节的符号名放这里
 ```
 
-旧版的 `BFO1`（重定位不分类型）会被明确拒绝：`这是旧版 BFO1 目标文件，请重新汇编（Assemble）`。
+符号约定：
+
+| 符号名 | 定义在哪 | 含义 |
+|---|---|---|
+| `bf$NNNN` | 每个 `.o` 把自己定义成 `bf$NNNN`（`.text+0`） | 第 NNNN 条 IR 的机器码起点；重定位按名字引用别人的 `bf$NNNN` |
+| `__bf_putchar` | 未定义外部符号 | 控制台 lib 的打印跳板 |
+| `__bf_getchar` | 未定义外部符号 | 控制台 lib 的读入跳板 |
+
+`dumpbin /relocations` 看到的正是这种引用，例如 `0003.o` 的 `Jz`：
+
+```text
+ Offset    Type              Applied To         Index     Name
+ 00000009  REL32                      00000000         1  bf$0008
+```
+
+- 跳转目标等于「指令总数」时对应 `bf$NNNN`（NNNN = 总条数），打包器按「落到指令体末尾」处理，它不需要真的有定义
+- 0.8.0 早期用的自定义容器（magic `BFO1` / `BFO2`）会被明确拒绝：`这是旧版自定义容器（BFO1/BFO2）的目标文件，请重新汇编（Assemble）`
+- 机器码之外的信息（行号）放在 `.bfmeta` 节里，所以 `.o` 依然自描述：文件名是行号，节里再写一遍行号
 
 ### 控制台 lib（随镜像打包的那一段）
 
@@ -461,7 +481,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 ## 已通过验证
 
-`cargo test --release`：**45 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+,` 临时变量、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.o` 编解码往返与布局、旧 `BFO1` 拒绝、缺行报错、坏 magic 拒绝、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
+`cargo test --release`：**52 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+,` 临时变量、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.o` 的 COFF 头/节名/REL32 重定位校验、往返编解码、长符号名进字符串表、旧容器（BFO1/BFO2）拒绝、非 x64 machine 拒绝、缺行报错、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
 
 真机验证：
 
@@ -499,7 +519,8 @@ my bf/
 │   ├── ffi.rs          # BF-IR.dll 的 C ABI（3 个函数）
 │   ├── cli.rs          # 控制台模式（文案走 LERF）
 │   ├── mc.rs           # Chunk / assemble_chunks / link_with / 执行（手写 x86-64 编码）
-│   ├── obj.rs          # .o 目标文件与 .bfx 镜像（编解码 / 目录 / 打包 / 运行）
+│   ├── coff.rs         # 标准 COFF（Windows x64 目标文件）读写：.text / .bfmeta / REL32 / 符号表
+│   ├── obj.rs          # .o 目录与 .bfx 镜像（编解码 / 目录 / 打包 / 运行）
 │   ├── gui.rs          # Win32 图形模式（5 个按钮，三处落盘）
 │   ├── lang.rs         # LERF 读取层：init/t/fmt/code + 内置英文兜底
 │   └── main.rs         # 模式分派 + AttachConsole

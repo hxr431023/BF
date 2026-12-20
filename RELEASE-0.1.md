@@ -58,7 +58,9 @@ dist\BFText.exe tests\samples\19_hello.bf  # console mode
 - The IR layer performs no optimisation whatsoever — by design
 - BF-IR itself only compiles; execution belongs to the pack stage
 
-Pre-release: interfaces, the `.pic` IR text format and the `.o` / `.bfx` binary layouts may still change. Old `BFO1` objects are rejected with an explicit "re-assemble" message.
+Each `.o` is a **standard COFF object** (the MSVC `.obj` format): `dumpbin /headers`, `/symbols`, `/relocations` read it directly, relocations are `IMAGE_REL_AMD64_REL32` against symbols `bf$NNNN` / `__bf_putchar` / `__bf_getchar`, and the IR line number sits in a `.bfmeta` section.
+
+Pre-release: interfaces, the `.pic` IR text format and the `.bfx` image layout may still change. Objects from the earlier custom container (magic `BFO1` / `BFO2`) are rejected with an explicit "re-assemble" message.
 
 ---
 
@@ -118,4 +120,6 @@ dist\BFText.exe tests\samples\19_hello.bf  # 控制台模式
 - IR 层不做任何优化 —— 这是设计选择
 - BF-IR 本身只负责编译，执行属于打包阶段
 
-预发布说明：接口、`.pic` 文本 IR 格式、`.o` / `.bfx` 二进制布局都可能变。旧版 `BFO1` 目标文件会被明确拒绝并提示重新汇编。
+每个 `.o` 都是**标准 COFF 目标文件**（也就是 MSVC 的 `.obj` 格式）：`dumpbin /headers` `/symbols` `/relocations` 都能直接读，重定位是 `IMAGE_REL_AMD64_REL32`，符号为 `bf$NNNN` / `__bf_putchar` / `__bf_getchar`，IR 行号存在 `.bfmeta` 节里。
+
+预发布说明：接口、`.pic` 文本 IR 格式、`.bfx` 镜像布局都可能变。早期自定义容器（magic `BFO1` / `BFO2`）的目标文件会被明确拒绝并提示重新汇编。
