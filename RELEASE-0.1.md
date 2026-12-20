@@ -29,15 +29,15 @@ Because objects land on disk one by one, a syntax or jump error surfaces at the 
 - `dist\BFText.exe file.bf` → console mode, same pipeline without a window
 - `BF-IR.dll`, `IRMC.dll`, `MCRT.dll` expose a C ABI, with matching `.def` / `.lib` / `.h` for MSVC implicit linking
 
-![](https://raw.githubusercontent.com/hxr431023/HXR/BF/shot-3-packrun.png)
+![](https://raw.githubusercontent.com/hxr431023/BF/main/shot-3-packrun.png)
 
-![](https://raw.githubusercontent.com/hxr431023/HXR/BF/shot-4-console.png)
+![](https://raw.githubusercontent.com/hxr431023/BF/main/shot-4-console.png)
 
 ## Localisation
 
 Not a single UI string is hard-coded: all of them live in `lang\en.lerf` and `lang\zh.lerf` (86 keys each) and are read through `lerf.dll`. Default is English; set `BFIR_LANG=zh` for Chinese. Both files pass `lerf_validate`.
 
-![](https://raw.githubusercontent.com/hxr431023/HXR/BF/shot-zh-5-help.png)
+![](https://raw.githubusercontent.com/hxr431023/BF/main/shot-zh-5-help.png)
 
 ## Quick start
 
@@ -95,7 +95,7 @@ Pre-release: interfaces, the `.pic` IR text format and the `.bfx` image layout m
 - `dist\BFText.exe 文件.bf` → 控制台模式，同一条流水线，不开窗口
 - `BF-IR.dll`、`IRMC.dll`、`MCRT.dll` 都是 C ABI，配套 `.def` / `.lib` / `.h`，可用 MSVC 隐式链接
 
-![](https://raw.githubusercontent.com/hxr431023/HXR/BF/shot-zh-3-packrun.png)
+![](https://raw.githubusercontent.com/hxr431023/BF/main/shot-zh-3-packrun.png)
 
 ## 多语言
 
