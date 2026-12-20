@@ -2,7 +2,7 @@
 name = "irmc"
 version = "0.8.0"
 edition = "2021"
-description = "IR -> object files (one .bfo per IR instruction)"
+description = "IR -> object files (one .o per IR instruction)"
 
 [lib]
 name = "irmc"

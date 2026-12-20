@@ -1,7 +1,7 @@
-﻿# 构建并打包整条流水线：
+# 构建并打包整条流水线：
 #   BFText.exe   图形/命令行前端
 #   BF-IR.dll    BF  -> IR      （bfc_version / bfc_compile / bfc_free）
-#   IRMC.dll     IR  -> OBJ     （一条 IR 一个 .bfo）
+#   IRMC.dll     IR  -> OBJ     （一条 IR 一个 .o）
 #   MCRT.dll     OBJ -> BFX     （打包 + 运行）
 # 用法： powershell -ExecutionPolicy Bypass -File build.ps1
 
@@ -56,7 +56,7 @@ foreach ($name in $defs.Keys) {
 
 $h_irmc = @'
 #pragma once
-/* IRMC.dll — IR text -> object files (.bfo, one per instruction).
+/* IRMC.dll — IR text -> object files (.o, one per instruction).
    All strings are UTF-8. Free error strings with irmc_free(). */
 #ifdef __cplusplus
 extern "C" {

@@ -3,15 +3,15 @@
 //! 流水线被切成三段，中间产物全部落在磁盘上：
 //!
 //! ```text
-//!   .bf  --BF-IR.dll-->  IR 文本(.pic)  --IRMC.dll-->  .bfo 目标文件  --MCRT.dll-->  .bfx 可执行镜像
+//!   .bf  --BF-IR.dll-->  IR 文本(.pic)  --IRMC.dll-->  .o 目标文件  --MCRT.dll-->  .bfx 可执行镜像
 //! ```
 //!
-//! 一个 `.bfo` 对应**一条** IR 指令：正文是这条指令编出来的机器码，
+//! 一个 `.o` 对应**一条** IR 指令：正文是这条指令编出来的机器码，
 //! 外加这张表里所有待重定位的位置（跳转的目标行号）。
-//! 打包器（`pack`）把一堆 `.bfo` 按行号拼起来、回填 rel32、补上前言尾声，
+//! 打包器（`pack`）把一堆 `.o` 按行号拼起来、回填 rel32、补上前言尾声，
 //! 得到可以直接映射执行的 `.bfx`。
 //!
-//! ## `.bfo` 布局（小端）
+//! ## `.o` 布局（小端）
 //!
 //! ```text
 //!   magic  "BFO2"            4 字节
@@ -120,7 +120,7 @@ pub fn decode(b: &[u8]) -> Result<Chunk, String> {
 }
 
 fn obj_name(line: u32) -> String {
-    format!("{line:04}.bfo")
+    format!("{line:04}.o")
 }
 
 // ---- 目录：一堆目标文件 ----
@@ -145,14 +145,14 @@ pub fn read_dir(dir: &Path) -> Result<Vec<Chunk>, String> {
         .filter(|p| p.is_file())
         .filter(|p| {
             p.extension()
-                .map(|x| x.eq_ignore_ascii_case("bfo"))
+                .map(|x| x.eq_ignore_ascii_case("o"))
                 .unwrap_or(false)
         })
         .collect();
     paths.sort();
 
     if paths.is_empty() {
-        return Err(format!("目录里没有 .bfo 目标文件: {}", dir.display()));
+        return Err(format!("目录里没有 .o 目标文件: {}", dir.display()));
     }
 
     let mut out = Vec::with_capacity(paths.len());
@@ -344,7 +344,7 @@ mod tests {
 
         let ops = compile(b"+++.").unwrap();
         emit_dir(&mc::assemble_chunks(&ops), &dir).unwrap();
-        fs::remove_file(dir.join("0002.bfo")).unwrap();
+        fs::remove_file(dir.join("0002.o")).unwrap();
 
         let e = link_dir(&dir).unwrap_err();
         assert!(e.contains("行号不连续"), "实际错误: {e}");

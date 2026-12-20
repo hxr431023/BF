@@ -77,7 +77,7 @@ icon_bfir
 <\92>Run<92/>
 <\93>Run OK — {0} byte(s) of machine code · saved MC\{1}<93/>
 <\94>Run failed: {0}<94/>
-<\95>Pipeline: Compile (BF→IR) → Assemble (IR→OBJ, one .bfo per instruction) → Pack & Run (OBJ→MC, then execute).<95/>
+<\95>Pipeline: Compile (BF→IR) → Assemble (IR→OBJ, one .o per instruction) → Pack & Run (OBJ→MC, then execute).<95/>
 <\96>Run OK — {0} byte(s) of machine code (MC folder not writable)<96/>
 <\97>  {0} <file.bf> --run   compile, then run<97/>
 <\98>  {0} <file.bf> --mc <f>   write machine code<98/>
@@ -90,7 +90,7 @@ icon_bfir
 <\202>Pack && Run<202/>
 <\203>Assemble OK — {0} object file(s) · saved OBJ\{1}<203/>
 <\204>Assemble failed: {0}<204/>
-<\205>  Assemble: compile, then write one .bfo object file per IR instruction into OBJ\<stamp>\<205/>
+<\205>  Assemble: compile, then write one .o object file per IR instruction into OBJ\<stamp>\<205/>
 <\206>  Pack & Run: link those object files into MC\<stamp>.bfx, then run it in a console window<206/>
 <\207>Run OK — {0} byte(s) of image · saved MC\{1}<207/>
 <\208>Pack failed: {0}<208/>

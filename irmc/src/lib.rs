@@ -1,4 +1,4 @@
-//! IRMC.dll —— 把 IR 文本编成目标文件（一条 IR 一个 `.bfo`，全部落磁盘）。
+//! IRMC.dll —— 把 IR 文本编成目标文件（一条 IR 一个 `.o`，全部落磁盘）。
 //!
 //! 这一层只做"汇编"：不链接、不执行。跳转还是悬空的（rel32 先写 0），
 //! 目标行号记在目标文件末尾的重定位表里，交给 MCRT.dll 打包时回填。
@@ -18,7 +18,7 @@ use std::path::Path;
 
 use bf_ir::{mc, obj, parse_ir};
 
-static V: &[u8] = b"irmc 0.8.0 (IR -> OBJ, one .bfo per instruction)\0";
+static V: &[u8] = b"irmc 0.8.0 (IR -> OBJ, one .o per instruction)\0";
 
 #[no_mangle]
 pub extern "C" fn irmc_version() -> *const c_char {
@@ -43,7 +43,7 @@ unsafe fn cstr(p: *const c_char) -> Result<String, String> {
         .map_err(|_| "不是合法 UTF-8".to_string())
 }
 
-/// IR 文本 -> 目录里一堆 `.bfo`；返回写出的目标文件数，失败返回 -1
+/// IR 文本 -> 目录里一堆 `.o`；返回写出的目标文件数，失败返回 -1
 #[no_mangle]
 pub extern "C" fn irmc_emit(
     ir: *const c_char,
@@ -70,7 +70,7 @@ pub extern "C" fn irmc_emit(
     }
 }
 
-/// 目录里有多少个 `.bfo`（不算解码，只数文件）
+/// 目录里有多少个 `.o`（不算解码，只数文件）
 #[no_mangle]
 pub extern "C" fn irmc_obj_count(dir: *const c_char) -> i32 {
     let r = (|| -> Result<i32, String> {
@@ -81,7 +81,7 @@ pub extern "C" fn irmc_obj_count(dir: *const c_char) -> i32 {
             .filter(|e| {
                 e.path()
                     .extension()
-                    .map(|x| x.eq_ignore_ascii_case("bfo"))
+                    .map(|x| x.eq_ignore_ascii_case("o"))
                     .unwrap_or(false)
             })
             .count() as i32)

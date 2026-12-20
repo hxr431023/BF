@@ -147,7 +147,7 @@ if ($clear -ne [IntPtr]::Zero) {
 Write-Output ''
 Write-Output '--- dist\OBJ ---'
 Get-ChildItem (Join-Path $dist 'OBJ') -Directory -ErrorAction SilentlyContinue |
-    Select-Object Name, @{n = 'bfo'; e = { (Get-ChildItem $_.FullName -Filter *.bfo).Count } } |
+    Select-Object Name, @{n = 'obj'; e = { (Get-ChildItem $_.FullName -Filter *.o).Count } } |
     Format-Table -AutoSize
 Write-Output '--- dist\MC ---'
 Get-ChildItem (Join-Path $dist 'MC') -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table -AutoSize

@@ -2,7 +2,7 @@
 name = "mcrt"
 version = "0.8.0"
 edition = "2021"
-description = "Pack .bfo object files into a .bfx image and run it"
+description = "Pack .o object files into a .bfx image and run it"
 
 [lib]
 name = "mcrt"

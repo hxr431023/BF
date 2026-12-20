@@ -162,11 +162,11 @@ IR:
 
 ```text
   prog.bf  --BF-IR.dll-->  IR 文本 IR\<时间戳>.pic
-           --IRMC.dll-->   OBJ\<时间戳>\0000.bfo 0001.bfo …（一条 IR 一个目标文件）
+           --IRMC.dll-->   OBJ\<时间戳>\0000.o 0001.o …（一条 IR 一个目标文件）
            --MCRT.dll-->   MC\<时间戳>.bfx（打包/链接好的可执行镜像）→ 映射执行
 ```
 
-- **为什么一条 IR 一个目标文件**：每条指令编完就写盘，那个 `.bfo` 才是一个真正"可以单独拿出来看的"目标文件；
+- **为什么一条 IR 一个目标文件**：每条指令编完就写盘，那个 `.o` 才是一个真正"可以单独拿出来看的"目标文件；
   出错时第几条、错在哪一段，文件名就是行号
 - **汇编只管一条**（`IRMC.dll`）：`Chunk` 里只有这条指令的机器码和它自己的重定位表；跳转的 rel32 先写 0，
   目标行号记进表里，不回填、不链接、不执行
@@ -174,7 +174,7 @@ IR:
   回填所有 rel32 → 补前言与尾声 → 写出 `.bfx`
 - **执行**：`VirtualAlloc(PAGE_EXECUTE_READWRITE)` → 拷贝 → `FlushInstructionCache` → 当函数指针调用 → `VirtualFree`
 
-### 目标文件 `.bfo`（小端）
+### 目标文件 `.o`（小端）
 
 ```text
 magic "BFO2"     4 字节
@@ -232,7 +232,7 @@ relocs           reloc_count × { u32 at; u32 target; u8 kind }
 ```
 
 - **Compile**：把编辑区内容编译成文本 IR，显示在下方，同时写进 `IR\` 子目录（exe 同级）
-- **Assemble**：编译 → 存 IR → 逐条写成 `OBJ\<时间戳>\0000.bfo…`（一条 IR 一个文件），不执行
+- **Assemble**：编译 → 存 IR → 逐条写成 `OBJ\<时间戳>\0000.o…`（一条 IR 一个文件），不执行
 - **Pack & Run**：编译 → 存 IR → 写目标文件 → 打包成 `MC\<时间戳>.bfx` → 在控制台窗口里执行
 - **Clear IR**：清空 `IR\`、`OBJ\`、`MC\` 三个目录（先弹确认框，正文列出三个完整路径；目录本身保留）。
   `OBJ\` 下面是一次汇编一个子目录，删完的目录也一起收掉。三处都空时只提示，不弹框
@@ -272,8 +272,8 @@ BFText.exe --version / --help
 | DLL | 干什么 | 导出 |
 |---|---|---|
 | `BF-IR.dll` | BF 源码 → 文本 IR | `bfc_version` / `bfc_compile` / `bfc_free` |
-| `IRMC.dll` | IR 文本 → 一条一个 `.bfo` | `irmc_version` / `irmc_emit` / `irmc_obj_count` / `irmc_free` |
-| `MCRT.dll` | `.bfo` 目录 → `.bfx` 镜像（并且能跑） | `mcrt_version` / `mcrt_pack` / `mcrt_run_file` / `mcrt_run_dir` / `mcrt_free` |
+| `IRMC.dll` | IR 文本 → 一条一个 `.o` | `irmc_version` / `irmc_emit` / `irmc_obj_count` / `irmc_free` |
+| `MCRT.dll` | `.o` 目录 → `.bfx` 镜像（并且能跑） | `mcrt_version` / `mcrt_pack` / `mcrt_run_file` / `mcrt_run_dir` / `mcrt_free` |
 
 ```c
 /* ---- BF-IR.dll：BF 源码 -> 文本 IR ---- */
@@ -283,10 +283,10 @@ int32_t bfc_compile(const uint8_t* src, size_t src_len,
 void bfc_free(char* p);
 
 /* ---- IRMC.dll：IR -> 目标文件（只汇编，不链接不执行）---- */
-const char* irmc_version(void);                /* "irmc 0.8.0 (IR -> OBJ, one .bfo per instruction)" */
+const char* irmc_version(void);                /* "irmc 0.8.0 (IR -> OBJ, one .o per instruction)" */
 int32_t irmc_emit(const char* ir, const char* out_dir,
-                  char** out_err);             /* 返回写了几个 .bfo，失败 -1 */
-int32_t irmc_obj_count(const char* dir);        /* 目录里有几个 .bfo，失败 -1 */
+                  char** out_err);             /* 返回写了几个 .o，失败 -1 */
+int32_t irmc_obj_count(const char* dir);        /* 目录里有几个 .o，失败 -1 */
 void irmc_free(char* p);
 
 /* ---- MCRT.dll：目标文件 -> 镜像 + 运行 ---- */
@@ -314,7 +314,7 @@ var bytes = Encoding.UTF8.GetBytes(">+>++>+++.");
 bfc_compile(bytes, (UIntPtr)bytes.Length, out var ir, out var err);
 var text = Marshal.PtrToStringUTF8(ir);          // 只有 6 行 IR
 var e1 = IntPtr.Zero;
-int n = irmc_emit(text, @"C:\tmp\obj", ref e1);   // n 个 .bfo
+int n = irmc_emit(text, @"C:\tmp\obj", ref e1);   // n 个 .o
 var e2 = IntPtr.Zero;
 int size = mcrt_pack(@"C:\tmp\obj", @"C:\tmp\a.bfx", ref e2);
 ```
@@ -461,7 +461,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 ## 已通过验证
 
-`cargo test --release`：**45 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+,` 临时变量、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.bfo` 编解码往返与布局、旧 `BFO1` 拒绝、缺行报错、坏 magic 拒绝、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
+`cargo test --release`：**45 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+,` 临时变量、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.o` 编解码往返与布局、旧 `BFO1` 拒绝、缺行报错、坏 magic 拒绝、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
 
 真机验证：
 
@@ -469,12 +469,12 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 |---|---|
 | 双击启动 | 窗口 `BF-IR — Brainfuck → IR Compiler` 正常，860×700 |
 | Compile | `19_hello.bf` → 785 条 IR，同时落盘 `IR\20261220-184939.pic` |
-| Assemble | → `Assemble OK — 785 object file(s) · saved OBJ\20261220-184940`，目录里 `0000.bfo`…`0784.bfo` 一条一个 |
+| Assemble | → `Assemble OK — 785 object file(s) · saved OBJ\20261220-184940`，目录里 `0000.o`…`0784.o` 一条一个 |
 | Pack & Run | → `Run OK — 5745 byte(s) of image · saved MC\20261220-184941.bfx`，控制台打印 `Hello, BF!`（`shot-3-packrun.png` / `shot-4-console.png`） |
 | 镜像里带控制台 lib | 镜像尾部 28 字节：`FF 25` 跳板 ×2 + 两个 u64 槽（实测槽里是 `0x7FFC…` 的真实函数地址） |
 | 不带打印的程序 | `+++>++<-` 的镜像 = 前言 + 指令体 + 尾声，不多这 28 字节 |
-| 三段 DLL 串起来 | `bfc_compile`（785 行 IR）→ `irmc_emit`（785 个 `.bfo`）→ `mcrt_pack`（5745 B）→ `mcrt_run_file` → 打印 `Hello, BF!` |
-| `.bfo` 行号断档 | 删掉 `0002.bfo` → `目标文件行号不连续：第 2 个的 line 是 3（可能删过文件）` |
+| 三段 DLL 串起来 | `bfc_compile`（785 行 IR）→ `irmc_emit`（785 个 `.o`）→ `mcrt_pack`（5745 B）→ `mcrt_run_file` → 打印 `Hello, BF!` |
+| `.o` 行号断档 | 删掉 `0002.o` → `目标文件行号不连续：第 2 个的 line 是 3（可能删过文件）` |
 | Clear IR | 确认框 `Delete 8216 file(s) from the IR, OBJ and MC folders?` + 三个完整路径；点“是”后状态栏 `Deleted 8216 file(s) from the IR, OBJ and MC folders`，三个目录清空、`OBJ\` 子目录一并收掉（`shot-6-clear.png`） |
 | Clear IR（空目录） | 不弹框，状态栏 `IR, OBJ and MC folders are already empty — nothing to clear` |
 | 同秒多次操作 | 自动加 `_2` 后缀，不覆盖 |
@@ -499,7 +499,7 @@ my bf/
 │   ├── ffi.rs          # BF-IR.dll 的 C ABI（3 个函数）
 │   ├── cli.rs          # 控制台模式（文案走 LERF）
 │   ├── mc.rs           # Chunk / assemble_chunks / link_with / 执行（手写 x86-64 编码）
-│   ├── obj.rs          # .bfo 目标文件与 .bfx 镜像（编解码 / 目录 / 打包 / 运行）
+│   ├── obj.rs          # .o 目标文件与 .bfx 镜像（编解码 / 目录 / 打包 / 运行）
 │   ├── gui.rs          # Win32 图形模式（5 个按钮，三处落盘）
 │   ├── lang.rs         # LERF 读取层：init/t/fmt/code + 内置英文兜底
 │   └── main.rs         # 模式分派 + AttachConsole
@@ -528,4 +528,4 @@ my bf/
 
 - **不做 IR 层面的优化**：乘加模式识别（`[- >+<]`）、`Base` 批量搬移、公共子表达式之类一律不做。IR 的定位是"能一一对上的汇编"，一条 IR 对应一段源码动作，能看懂、能核对，比条数少重要。
 - **不做 IR 层面的机器码优化**：寄存器分配、常量折叠、循环强度削减一律不做。机器码要"一条 IR 一段码"，能对着 IR 读机器码；体积和速度让位给可核对性。
-- **不做 `.bfo` 的合并**：一条 IR 就是一个目标文件，不打包成"一个模块一个 .bfo"。
+- **不做 `.o` 的合并**：一条 IR 就是一个目标文件，不打包成"一个模块一个 .o"。

@@ -1,5 +1,5 @@
 #pragma once
-/* IRMC.dll ? IR text -> object files (.bfo, one per instruction).
+/* IRMC.dll ? IR text -> object files (.o, one per instruction).
    All strings are UTF-8. Free error strings with irmc_free(). */
 #ifdef __cplusplus
 extern "C" {
