@@ -1,0 +1,96 @@
+LERF.;utf8
+icon_bfir
+ 
+0
+# ---- GUI 按钮 ----
+<\1>Compile<1/>
+<\2>Clear IR<2/>
+<\3>Help<3/>
+# ---- GUI 状态栏 ----
+<\4>Ready — Compile, Assemble, or Pack & Run    supports + - > < . , [ ] { } ( ) and n-args<4/>
+<\5>Compile OK — {0} IR instructions · saved IR\{1}<5/>
+<\6>Compile OK — {0} IR instructions · failed to write into IR\<6/>
+<\7>Compile failed<7/>
+<\8>ERROR: {0}<8/>
+# ---- Clear IR ----
+<\9>Delete {0} file(s) from the IR, OBJ and MC folders?<9/>
+<\10>Deleted {0} file(s) from the IR, OBJ and MC folders<10/>
+<\11>IR, OBJ and MC folders are already empty — nothing to clear<11/>
+<\12>Cancelled<12/>
+<\13>Clear IR / OBJ / MC<13/>
+# ---- 窗口与帮助 ----
+<\50>BF-IR — Brainfuck → IR Compiler<50/>
+<\60>Help — BF-IR<60/>
+<\61>BF-IR {0} — Brainfuck to IR compiler<61/>
+<\62>Brainfuck's eight instructions, plus two extras of this compiler:<62/>
+<\63>  +   add 1 to the current cell<63/>
+<\64>  -   subtract 1 from the current cell<64/>
+<\65>  >   move one cell right<65/>
+<\66>  <   move one cell left<66/>
+<\67>  .   print the current cell as a character<67/>
+<\68>  ,   read a character into the current cell<68/>
+<\69>  [   if the current cell is 0, jump past the matching ]<69/>
+<\81>  ]   if the current cell is not 0, jump back to the matching [<81/>
+<\83>  { }  if: run the block once when the current cell is not 0<83/>
+<\84>  ( )  count: run the block N times (N = the cell), then clear it<84/>
+<\85>  +n / -n   add or subtract n (n = 1 when omitted)<85/>
+<\86>  *n / /n   multiply / divide this cell by n (8-bit wrap)<86/>
+<\87>  ,N        read N characters, store their sum into this cell<87/>
+<\88>  ,+,       same as ,2 — input plus input<88/>
+<\91>  each + and - is its own instruction, nothing is merged<91/>
+<\70>Compile: IR shown below and saved into the IR folder next to the exe.<70/>
+<\71>Clear IR: deletes the files in the IR, OBJ and MC folders (the folders stay).<71/>
+<\72>Command line:<72/>
+<\73>  BFText.exe <file.bf> — compile, IR to stdout<73/>
+<\74>  BFText.exe <file.bf> -o <out.pic> — compile, IR to a file<74/>
+<\75>  BFText.exe <file.bf> --check — syntax check only<75/>
+<\76>  BFText.exe --gui — open this window<76/>
+<\77>IR format: one instruction per line<77/>
+<\78>  +OFF(DELTA)   -OFF(DELTA)   Print(OFF)   Read(OFF)<78/>
+<\82>  Jz(OFF,TARGET)  Jnz(OFF,TARGET)   TARGET = line number<82/>
+<\89>  Mul(OFF,K)   Div(OFF,K)<89/>
+<\90>  Read(_N)   _1 + _2   Store(OFF,_1)   _N = temporaries, not cells<90/>
+<\79>  > and < produce no instruction, they only add to OFF.<79/>
+<\80>Language: {0}   (switch with the BFIR_LANG environment variable)<80/>
+# ---- 命令行 ----
+<\100>BF-IR {0} — Brainfuck to IR compiler<100/>
+<\101>Usage:<101/>
+<\102>  {0}                            no arguments: open the GUI<102/>
+<\103>  {0} <file.bf>                  compile, print IR to stdout<103/>
+<\104>  {0} <file.bf> -o <file.pic>   compile, write IR to a file<104/>
+<\105>  {0} <file.bf> --check          syntax check only, no IR output<105/>
+<\106>  {0} --gui                      force the GUI<106/>
+<\107>  {0} --version                  version<107/>
+<\108>  {0} --help                     this help<108/>
+<\109>By default this program only compiles. Add --run to execute, --mc to save machine code.<109/>
+<\110>Supported: + - > < . , [ ] { } ( )  with +N -N *N /N ,N<110/>
+<\111>Loops: [ ] while, { } if, ( ) count N — built from Jz / Jnz<111/>
+<\112>-o needs a file path<112/>
+<\113>unknown option: {0}<113/>
+<\114>only one input file at a time<114/>
+<\115>missing input file, see --help<115/>
+<\116>read failed: {0}<116/>
+<\117>compile error: {0}<117/>
+<\118>write failed: {0}<118/>
+<\119>wrote {0} ({1} instructions)<119/>
+<\120>OK — {0} instructions<120/>
+<\92>Run<92/>
+<\93>Run OK — {0} byte(s) of machine code · saved MC\{1}<93/>
+<\94>Run failed: {0}<94/>
+<\95>Pipeline: Compile (BF→IR) → Assemble (IR→OBJ, one .bfo per instruction) → Pack & Run (OBJ→MC, then execute).<95/>
+<\96>Run OK — {0} byte(s) of machine code (MC folder not writable)<96/>
+<\97>  {0} <file.bf> --run   compile, then run<97/>
+<\98>  {0} <file.bf> --mc <f>   write machine code<98/>
+<\121>wrote {0} ({1} bytes of machine code)<121/>
+<\122>machine-code write failed: {0}<122/>
+<\123>run failed: {0}<123/>
+<\99>BF-IR — program output<99/>
+…
+<\201>Assemble<201/>
+<\202>Pack && Run<202/>
+<\203>Assemble OK — {0} object file(s) · saved OBJ\{1}<203/>
+<\204>Assemble failed: {0}<204/>
+<\205>  Assemble: compile, then write one .bfo object file per IR instruction into OBJ\<stamp>\<205/>
+<\206>  Pack & Run: link those object files into MC\<stamp>.bfx, then run it in a console window<206/>
+<\207>Run OK — {0} byte(s) of image · saved MC\{1}<207/>
+<\208>Pack failed: {0}<208/>

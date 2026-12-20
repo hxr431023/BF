@@ -1,0 +1,12 @@
+[package]
+name = "irmc"
+version = "0.8.0"
+edition = "2021"
+description = "IR -> object files (one .bfo per IR instruction)"
+
+[lib]
+name = "irmc"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bfc = { path = ".." }

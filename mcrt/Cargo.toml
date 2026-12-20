@@ -1,0 +1,12 @@
+[package]
+name = "mcrt"
+version = "0.8.0"
+edition = "2021"
+description = "Pack .bfo object files into a .bfx image and run it"
+
+[lib]
+name = "mcrt"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bfc = { path = ".." }

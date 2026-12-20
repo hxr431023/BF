@@ -1,0 +1,6 @@
+LIBRARY IRMC
+EXPORTS
+    irmc_version
+    irmc_emit
+    irmc_obj_count
+    irmc_free

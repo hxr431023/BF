@@ -1,0 +1,5 @@
+LIBRARY BF-IR
+EXPORTS
+    bfc_version
+    bfc_compile
+    bfc_free

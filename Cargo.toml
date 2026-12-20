@@ -1,0 +1,23 @@
+[package]
+name = "bfc"
+version = "0.8.0"
+edition = "2021"
+description = "Brainfuck compiler / IR interpreter (console + Win32 GUI + C DLL)"
+
+[lib]
+name = "bf_ir"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "bftext"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace]
+members = ["irmc", "mcrt"]

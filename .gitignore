@@ -1,0 +1,12 @@
+# Rust 构建目录（66 MB，不进仓库）
+/target/
+
+# 运行时生成的中间产物（IR / 目标文件 / 镜像）
+/dist/IR/*
+/dist/OBJ/*
+/dist/MC/*
+
+# 临时文件
+/.tmp*
+/screen-now.png
+/.gui_pid.txt
