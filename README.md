@@ -1,19 +1,30 @@
 # BF-IR — Brainfuck → IR 编译器（中间代码用文本 IR 表示）
 
-用 Rust 写的轻量 BF 工具链，零第三方依赖。**只做编译，不执行 BF 程序**。
+用 Rust 写的轻量 BF 工具链，零第三方依赖，**Windows 与 Linux 同一份源码**。
 
-一个仓库产出三样东西：
+| 发布 | 标签 | 内容 |
+|---|---|---|
+| 最新：`BF 0.2 (pre-release)` | `v0.2` → `b83b138` | 加上 `,-,` `,*,` `,/,`、控制台改系统原生、**首个 Linux 版**（`dist/linux/`） |
+| 首个：`BF 0.1 (pre-release)` | `v0.1` → `9785274`（仓库第一个提交） | 三段流水线 BF → IR → OBJ → BFX 的初版 |
 
-| 产物 | 说明 |
-|---|---|
-| `dist\BFText.exe` | 主程序：双击开图形界面，带参数走控制台 |
-| `dist\BF-IR.dll` | IR 转换器（C ABI，可被 C/C++/C#/Python 调用） |
-| `dist\BF-IR.lib` `BF-IR.h` | MSVC 隐式链接用的 import 库和头文件 |
+下载与说明：<https://github.com/hxr431023/BF/releases>
 
-当前实现八条 BF 指令 `+ - > < . , [ ]`，外加 `{ }`（if）、`( )`（做 N 次）两种括号，以及 `+n -n *n /n`、`,N` `,+,` 这些带数字参数的写法。
+一个仓库产出两套（Windows / Linux），每套四件：
 
-界面与命令行文案**不写死在代码里**，全部存在 `lang\*.lerf` 语言文件（由 `lerf.dll` 解析），
-默认英文，`BFIR_LANG=zh` 切中文。详见[语言文件](#语言文件-lerf)。
+| 产物 | Windows | Linux |
+|---|---|---|
+| 主程序 | `dist\BFText.exe`（双击开图形界面，带参数走控制台） | `dist/linux/BFText`（只有命令行） |
+| IR 转换器 | `dist\BF-IR.dll` | `dist/linux/libBF-IR.so` |
+| 汇编 + 打包 | `dist\IRMC.dll`、`dist\MCRT.dll` | `dist/linux/libIRMC.so`、`libMCRT.so` |
+| 链接件 | `BF-IR.lib` `.def` `BF-IR.h` 等 | 三个 `.h`，直接 `-lBF-IR` |
+
+三个动态库都是 C ABI，C/C++/C#/Python 都能调。
+
+当前实现八条 BF 指令 `+ - > < . , [ ]`，外加 `{ }`（if）、`( )`（做 N 次）两种括号，以及 `+n -n *n /n`、`,N` 和 `,+,` `,-,` `,*,` `,/,` 这些带参数/带运算的写法。
+
+界面与命令行文案**不写死在代码里**，全部存在 `lang\*.lerf` 语言文件：Windows 上由 `lerf.dll` 解析，
+Linux 上（没有 `lerf.dll`）直接按 `<ID>正文<ID/>` 读文本，两边都默认英文、`BFIR_LANG=zh` 切中文。
+详见[语言文件](#语言文件-lerf)。
 
 ## 核心设计
 
@@ -533,6 +544,19 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 `lerf.dll` 是 Windows 二进制，Linux 上没有它时 `src/lang.rs` 会直接按 `<ID>正文<ID/>` 解析
 `lang/*.lerf`，所以 `BFIR_LANG=zh ./dist/linux/BFText --help` 照样出中文；连语言文件都没有才退回内置英文。
+
+## 发布与版本
+
+GitHub 上只有两个标签，各对应一份预发布（`prerelease`）：
+
+| 标签 | 提交 | 说明 |
+|---|---|---|
+| `v0.1` | `9785274` | 指向仓库**第一个**提交：HXR 0.8.0 那版三段流水线，只有 `,+,`，控制台走 Rust 的 stdout/stdin |
+| `v0.2` | `b83b138` | 指向最新：四种 `,X,`、控制台改系统原生（Win32 / Linux 系统调用各一套）、`build.sh` 与 `dist/linux/` |
+
+发布说明正文放在仓库里的 `RELEASE-0.1.md` / `RELEASE-0.2.md`（英中双语，英文在前、中文在后并列），
+两份文件同时也是 GitHub 上对应发布的正文来源。`.bfx` 镜像里那两个 I/O 槽存的是**打包进程**的桩地址，
+跨进程重跑要重新打包——这一点两个平台一样。
 
 ## 已通过验证
 
