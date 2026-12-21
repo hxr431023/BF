@@ -501,6 +501,39 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 > 只用 `cargo build --release` 不会产出 `IRMC.dll` / `MCRT.dll`，它们是 workspace 成员 crate，必须带 `--workspace`。
 > 脚本保存为 UTF-8 with BOM，否则 Windows PowerShell 5.1 按 ANSI 解析会把中文注释当乱码。
 
+### Linux（云电脑 / 服务器上编译）
+
+```bash
+./build.sh          # 需要 cargo 在 PATH 里，零第三方依赖
+```
+
+产物落在 `dist/linux/`：
+
+| 文件 | 作用 |
+|---|---|
+| `BFText` | 命令行前端（Linux 版**没有图形界面**，`--gui` 会提示改用命令行） |
+| `libBF-IR.so` | BF → IR（`bfc_version` / `bfc_compile` / `bfc_free`） |
+| `libIRMC.so` | IR → OBJ（一条 IR 一个 `.o`） |
+| `libMCRT.so` | OBJ → BFX（打包 + 运行） |
+| `BF-IR.h` / `IRMC.h` / `MCRT.h` | C 接口头（Linux 版，没有 `__declspec`） |
+| `lang/*.lerf`、`IR/` `OBJ/` `MC/` | 文案与运行时目录 |
+
+两个平台的差别只有三处，全部按 `cfg` 分开：
+
+| 差别 | Windows | Linux |
+|---|---|---|
+| 前言怎么取上下文参数 | `mov rbx, [rcx]`（Win64：第一个参数在 RCX） | `mov rbx, [rdi]`（SysV：第一个参数在 RDI） |
+| 可执行内存 | `VirtualAlloc` + `FlushInstructionCache` | `mmap(PROT_READ\|WRITE\|EXEC, MAP_PRIVATE\|ANONYMOUS)` |
+| 控制台 I/O | `GetStdHandle` + `WriteFile` / `ReadFile` | **裸系统调用** `write(1, &ch, 1)` / `read(0, &ch, 1)`，不经 libc stdio |
+
+控制台 lib 的 28 字节布局两边**完全一样**（`FF 25` 跳板 ×2 + 两个 u64 槽），只是槽里填的是各平台
+自己的宿主桩地址：Windows 填 `native_putchar` / `native_getchar`，Linux 填两个现写的系统调用桩
+（`syscall` 指令，`rax=1` 写出、`rax=0` 读入）。指令体两边逐字节相同，`.o` 还是同一套标准 COFF ——
+二进制层面一致，差的只是"谁来提供那两个 I/O 地址"。
+
+`lerf.dll` 是 Windows 二进制，Linux 上没有它时 `src/lang.rs` 会直接按 `<ID>正文<ID/>` 解析
+`lang/*.lerf`，所以 `BFIR_LANG=zh ./dist/linux/BFText --help` 照样出中文；连语言文件都没有才退回内置英文。
+
 ## 已通过验证
 
 `cargo test --release`：**53 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+, ,-, ,*, ,/,` 四种输入运算、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.o` 的 COFF 头/节名/REL32 重定位校验、往返编解码、长符号名进字符串表、旧容器（BFO1/BFO2）拒绝、非 x64 machine 拒绝、缺行报错、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
@@ -529,12 +562,26 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | `BF-IR.dll` + P/Invoke | `bfc_version` 返回 `bfc 0.8.0 (BF-IR)` |
 | 三个 `.lib` | MSVC 14.51 lib.exe 生成：`BF-IR.lib` 2034 B、`IRMC.lib` 2214 B、`MCRT.lib` 2392 B |
 
+Linux（云电脑 Debian 6.6 / rustc 1.100.1，`./build.sh`）：
+
+| 项 | 结果 |
+|---|---|
+| 构建 | `dist/linux/` 出 `BFText` 333 KB、`libBF-IR.so` 321 KB、`libIRMC.so` 359 KB、`libMCRT.so` 375 KB |
+| `cargo test --release` | **53 项全过**，含 5 项真跑机器码（宿主桩在 Linux 上经 `mov edi, ecx; jmp rax` 桥到 SysV） |
+| Windows 分支没写坏 | `cargo check --target x86_64-pc-windows-msvc` 通过 |
+| CLI 跑程序 | `BFText tests/samples/19_hello.bf --run` → `Hello, BF!` |
+| 输入运算（真终端） | `printf 'AB' \| BFText ,+,. --run` → `0x83`；`,-,` `FC`→`0x03`；`,*,` `!`+2→`B`；`,/,` `X!`→`0x02` |
+| 三段 `.so` 串联 | ctypes：`bfc_compile`（20 行 IR）→ `irmc_emit`（20 个 `.o`）→ `mcrt_pack`（237 B）→ `mcrt_run_file` → 打印 `@` |
+| 中文文案 | `BFIR_LANG=zh BFText --help` → 中文（走 `.lerf` 文本回退，没有 `lerf.dll` 也认） |
+| 控制台 I/O 落在 fd 上 | 同一段程序在管道和 `> file` 下都正确（`printf 'AB' \| … > out.bin` 得到 `0x83`），镜像尾 28 字节槽里是 RWX 页里的 `syscall` 桩地址，不经过进程内缓冲 |
+
 ## 目录
 
 ```
 my bf/
 ├── Cargo.toml          # workspace 根：lib(bf_ir) + bin(bftext)，members = irmc / mcrt
-├── build.ps1           # 一键构建打包（三个 DLL + 三套 .def/.lib/.h + lang + lerf.dll）
+├── build.ps1           # Windows 一键构建打包（三个 DLL + 三套 .def/.lib/.h + lang + lerf.dll）
+├── build.sh            # Linux 一键构建打包（BFText + 三个 .so + 三个 .h + lang）
 ├── src/
 │   ├── lib.rs          # 核心：compile / to_ir_text / parse_ir（含单元测试）
 │   ├── conlib.rs       # 控制台 lib：两个 jmp 跳板 + 两个地址槽（随镜像打包）
@@ -556,7 +603,10 @@ my bf/
 ├── tests/samples/      # 19 个 .bf 样本
 ├── shot-1..6-*.png     # 英文：Compile / Assemble / Pack&Run / 控制台 / Help / Clear
 ├── shot-zh-1..6-*.png  # 中文：同上
-└── dist/               # 交付产物（IR/ OBJ/ MC/ 都是运行时生成的目录）
+└── dist/               # 交付产物：dist\ 是 Windows 版，dist/linux/ 是 Linux 版
+    ├── BFText.exe / BF-IR.dll / IRMC.dll / MCRT.dll …
+    └── linux/          # BFText / libBF-IR.so / libIRMC.so / libMCRT.so / lang/
+                        #（IR/ OBJ/ MC/ 都是运行时生成的目录）
 ```
 
 ## 下一步

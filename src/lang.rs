@@ -8,8 +8,7 @@
 //! 语言文件：`<exe 目录>\lang\<code>.lerf`，`code` 取环境变量 `BFIR_LANG`，默认 `en`。
 //! 没有 DLL 或没有语言文件时，回退到本文件末尾 `builtin()` 里的内置英文，程序照常可用。
 
-use std::ffi::{c_void, OsStr};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
@@ -22,16 +21,54 @@ struct Api {
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
+/// 没有 lerf 动态库时，直接按 `<ID>正文<ID/>` 解析出来的表
+static TEXT: OnceLock<Option<Vec<(u32, String)>>> = OnceLock::new();
 static CODE: OnceLock<String> = OnceLock::new();
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
-    fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *mut c_void;
+/// 载入动态库：Windows 走 LoadLibraryW，Linux 走 dlopen（同一个 `lerf` 库的两种二进制）
+#[cfg(windows)]
+mod plat {
+    use std::ffi::c_void;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
+        fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *mut c_void;
+    }
+
+    pub fn open(path: &std::path::Path) -> *mut c_void {
+        let s = path.to_string_lossy().into_owned();
+        let w: Vec<u16> = OsStr::new(&s).encode_wide().chain(std::iter::once(0)).collect();
+        unsafe { LoadLibraryW(w.as_ptr()) }
+    }
+
+    pub fn sym(h: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
+        unsafe { GetProcAddress(h, name.as_ptr() as *const u8) }
+    }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+#[cfg(unix)]
+mod plat {
+    use std::ffi::c_void;
+
+    extern "C" {
+        fn dlopen(file: *const i8, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const i8) -> *mut c_void;
+    }
+
+    const RTLD_NOW: i32 = 2;
+
+    pub fn open(path: &std::path::Path) -> *mut c_void {
+        let mut bytes = path.to_string_lossy().into_owned().into_bytes();
+        bytes.push(0);
+        unsafe { dlopen(bytes.as_ptr() as *const i8, RTLD_NOW) }
+    }
+
+    pub fn sym(h: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
+        unsafe { dlsym(h, name.as_ptr()) }
+    }
 }
 
 fn exe_dir() -> PathBuf {
@@ -46,11 +83,23 @@ pub fn code() -> &'static str {
     CODE.get().map(|s| s.as_str()).unwrap_or("en")
 }
 
+/// 动态库的候选位置（Windows: lerf.dll；Linux: liblerf.so / lerf.so）
+#[cfg(windows)]
+const LIB_NAMES: &[&str] = &["lerf.dll"];
+#[cfg(unix)]
+const LIB_NAMES: &[&str] = &["liblerf.so", "lerf.so"];
+
 fn candidate_dlls() -> Vec<PathBuf> {
     let dir = exe_dir();
-    let mut list = vec![dir.join("lerf.dll"), dir.join("tools").join("lerf.dll")];
+    let mut list = Vec::new();
+    for n in LIB_NAMES {
+        list.push(dir.join(n));
+        list.push(dir.join("tools").join(n));
+    }
     if let Ok(hdll) = std::env::var("HDLL") {
-        list.push(PathBuf::from(hdll).join("tools").join("lerf.dll"));
+        for n in LIB_NAMES {
+            list.push(PathBuf::from(&hdll).join("tools").join(n));
+        }
     }
     list
 }
@@ -61,8 +110,7 @@ unsafe fn load_api() -> Option<Api> {
         if !p.is_file() {
             continue;
         }
-        let w = wide(&p.to_string_lossy());
-        let h = LoadLibraryW(w.as_ptr());
+        let h = plat::open(&p);
         if !h.is_null() {
             module = h;
             break;
@@ -72,8 +120,8 @@ unsafe fn load_api() -> Option<Api> {
         return None;
     }
 
-    let load_p = GetProcAddress(module, c"lerf_load".as_ptr() as *const u8) as usize;
-    let get_p = GetProcAddress(module, c"lerf_get".as_ptr() as *const u8) as usize;
+    let load_p = plat::sym(module, c"lerf_load") as usize;
+    let get_p = plat::sym(module, c"lerf_get") as usize;
     if load_p == 0 || get_p == 0 {
         return None;
     }
@@ -112,7 +160,53 @@ pub fn init() {
     let _ = CODE.set(code);
 
     let api = unsafe { load_api() };
+    if api.is_none() {
+        // 没有 lerf 动态库（Linux 上常见）就直接读 `<ID>正文<ID/>` 的文本
+        let _ = TEXT.set(load_text());
+    }
     let _ = API.set(api);
+}
+
+/// 语言文件位置：`<exe 目录>/lang/<code>.lerf`
+fn lerf_path(code: &str) -> PathBuf {
+    exe_dir().join("lang").join(format!("{code}.lerf"))
+}
+
+/// 先试当前语言，再试 en；都没有就返回 None（交给内置英文）
+fn load_text() -> Option<Vec<(u32, String)>> {
+    for c in [code(), "en"] {
+        let p = lerf_path(c);
+        if let Ok(bytes) = std::fs::read(&p) {
+            if let Some(v) = parse_lerf(&bytes) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// 极简 `.lerf` 解析：一行一条 `<ID>正文<ID/>`，其它行（文件头、注释）忽略
+fn parse_lerf(bytes: &[u8]) -> Option<Vec<(u32, String)>> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        if !line.starts_with('<') {
+            continue;
+        }
+        let Some(gt) = line.find('>') else { continue };
+        let key = line[1..gt].trim_start_matches('\\').trim();
+        let Ok(id) = key.parse::<u32>() else { continue };
+        let rest = &line[gt + 1..];
+        let close = format!("<{id}/>");
+        let Some(end) = rest.rfind(&close) else { continue };
+        out.push((id, rest[..end].to_string()));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// 取一条文案，未命中或未加载时回退内置英文
@@ -133,6 +227,13 @@ pub fn t(id: u32) -> String {
         };
         if n > 0 {
             return String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+        }
+    }
+    if let Some(table) = TEXT.get().and_then(|t| t.as_ref()) {
+        if let Some((_, s)) = table.iter().find(|(k, _)| *k == id) {
+            if !s.is_empty() {
+                return s.clone();
+            }
         }
     }
     builtin(id).to_string()

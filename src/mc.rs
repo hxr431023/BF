@@ -129,18 +129,35 @@ pub struct Reloc {
 }
 
 /// 前言：保存被调用者寄存器 + 取上下文 + 给 call 腾出 shadow space
+///
+/// 上下文参数按各平台自己的 ABI 取：Windows x64 在 RCX，SysV（Linux）在 RDI。
+/// 0x28 字节的栈余量两边都够用（SysV 只要求 call 前 rsp 16 对齐）。
 pub fn prologue() -> Vec<u8> {
-    vec![
+    // 只有「第一个参数从哪个寄存器取」不一样，其余编码完全相同
+    #[cfg(windows)]
+    let ctx = [
+        0x48, 0x8B, 0x19, // mov rbx, [rcx]
+        0x4C, 0x8B, 0x71, 0x08, // mov r14, [rcx+8]
+        0x4C, 0x8B, 0x61, 0x10, // mov r12, [rcx+16]
+        0x4C, 0x8B, 0x69, 0x18, // mov r13, [rcx+24]
+    ];
+    #[cfg(not(windows))]
+    let ctx = [
+        0x48, 0x8B, 0x1F, // mov rbx, [rdi]
+        0x4C, 0x8B, 0x77, 0x08, // mov r14, [rdi+8]
+        0x4C, 0x8B, 0x67, 0x10, // mov r12, [rdi+16]
+        0x4C, 0x8B, 0x6F, 0x18, // mov r13, [rdi+24]
+    ];
+
+    let mut v = vec![
         0x53, // push rbx
         0x41, 0x54, // push r12
         0x41, 0x55, // push r13
         0x41, 0x56, // push r14
         0x48, 0x83, 0xEC, 0x28, // sub rsp, 0x28
-        0x48, 0x8B, 0x19, // mov rbx, [rcx]
-        0x4C, 0x8B, 0x71, 0x08, // mov r14, [rcx+8]
-        0x4C, 0x8B, 0x61, 0x10, // mov r12, [rcx+16]
-        0x4C, 0x8B, 0x69, 0x18, // mov r13, [rcx+24]
-    ]
+    ];
+    v.extend_from_slice(&ctx);
+    v
 }
 
 /// 尾声：恢复栈与寄存器，返回 0
@@ -508,18 +525,224 @@ mod imp {
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use imp::{ensure_console, msvcrt_hooks, run_with};
 
+/// Linux（SysV x86-64）后端：镜像用 `mmap` 拿可执行页；控制台 I/O 是**裸系统调用**
+/// —— 直接 `write(2)` 到 fd 1、`read(2)` 从 fd 0，不经 libc 的 stdio，也不走 Rust 的
+/// `println!`。所以程序在真终端里就往终端写，`< in > out` 就往那两个文件写。
+///
+/// 两个桩都是现写的机器码，放在一张 RWX 页里（每进程一份，地址与 Windows 那边一样
+/// 是打包时刻的地址，所以 `.bfx` 里的槽位只在本次进程内有效）。
+#[cfg(all(unix, target_arch = "x86_64"))]
+mod imp {
+    use super::{Ctx, TAPE_BASE, TAPE_BYTES, TEMP_BYTES};
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    type Fn0 = unsafe extern "C" fn(*mut Ctx) -> i32;
+
+    extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            off: i64,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+    }
+
+    const PROT_READ: i32 = 0x1;
+    const PROT_WRITE: i32 = 0x2;
+    const PROT_EXEC: i32 = 0x4;
+    const MAP_PRIVATE: i32 = 0x02;
+    const MAP_ANONYMOUS: i32 = 0x20;
+    const PAGE: usize = 4096;
+
+    /// putchar 桩：字符按镜像的约定从 CL 进来
+    ///
+    /// ```text
+    ///   sub  rsp, 0x10
+    ///   mov  [rsp+8], cl          ; 先存起来（syscall 会毁掉 rcx / r11）
+    ///   mov  rax, 1               ; SYS_write
+    ///   mov  rdi, 1               ; fd 1
+    ///   lea  rsi, [rsp+8]
+    ///   mov  rdx, 1
+    ///   syscall
+    ///   movzx eax, byte [rsp+8]
+    ///   add  rsp, 0x10
+    ///   ret
+    /// ```
+    const PUT_STUB: &[u8] = &[
+        0x48, 0x83, 0xEC, 0x10, //
+        0x88, 0x4C, 0x24, 0x08, //
+        0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, //
+        0x48, 0xC7, 0xC7, 0x01, 0x00, 0x00, 0x00, //
+        0x48, 0x8D, 0x74, 0x24, 0x08, //
+        0x48, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00, //
+        0x0F, 0x05, //
+        0x0F, 0xB6, 0x44, 0x24, 0x08, //
+        0x48, 0x83, 0xC4, 0x10, //
+        0xC3,
+    ];
+
+    /// getchar 桩：读到 1 字节就返回它，EOF / 出错返回 -1
+    ///
+    /// ```text
+    ///   sub  rsp, 0x10
+    ///   xor  eax, eax             ; SYS_read
+    ///   xor  edi, edi             ; fd 0
+    ///   lea  rsi, [rsp+8]
+    ///   mov  rdx, 1
+    ///   syscall
+    ///   test rax, rax
+    ///   jle  -> eof               ; 0 = EOF，负数 = -errno（EINTR 也按 EOF 处理）
+    ///   movzx eax, byte [rsp+8]
+    ///   ...
+    /// ```
+    const GET_STUB: &[u8] = &[
+        0x48, 0x83, 0xEC, 0x10, //
+        0x31, 0xC0, //
+        0x31, 0xFF, //
+        0x48, 0x8D, 0x74, 0x24, 0x08, //
+        0x48, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00, //
+        0x0F, 0x05, //
+        0x48, 0x85, 0xC0, //
+        0x7E, 0x0A, // jle -> mov eax, -1
+        0x0F, 0xB6, 0x44, 0x24, 0x08, //
+        0x48, 0x83, 0xC4, 0x10, //
+        0xC3, //
+        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax, -1
+        0x48, 0x83, 0xC4, 0x10, //
+        0xC3,
+    ];
+
+    fn map_rwx(len: usize) -> Option<*mut u8> {
+        unsafe {
+            let p = mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            if p as isize == -1 {
+                None
+            } else {
+                Some(p as *mut u8)
+            }
+        }
+    }
+
+    static HOOKS: OnceLock<(usize, usize)> = OnceLock::new();
+
+    /// 两个系统调用桩的地址（每进程只造一次）
+    pub fn hooks() -> (usize, usize) {
+        *HOOKS.get_or_init(|| {
+            let page = map_rwx(PAGE).expect("mmap for console hooks failed");
+            unsafe {
+                std::ptr::copy_nonoverlapping(PUT_STUB.as_ptr(), page, PUT_STUB.len());
+                std::ptr::copy_nonoverlapping(GET_STUB.as_ptr(), page.add(64), GET_STUB.len());
+            }
+            (page as usize, page as usize + 64)
+        })
+    }
+
+    /// Linux 上不需要「开控制台」：进程本来就有 fd 0/1
+    pub fn ensure_console() {}
+
+    /// 用给定的 putchar / getchar 跑一段机器码（`mmap` 出可执行页，跑完就 `munmap`）
+    pub fn run_with(code: &[u8], putchar: usize, getchar: usize) -> Result<i32, String> {
+        if code.is_empty() {
+            return Ok(0);
+        }
+        let mut tape = vec![0u8; TAPE_BYTES];
+        let mut temp = vec![0u8; TEMP_BYTES];
+        let len = code.len() + 16;
+        let page = map_rwx(len).ok_or_else(|| "mmap failed".to_string())?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+            let mut ctx = Ctx {
+                tape: tape.as_mut_ptr().add(TAPE_BASE),
+                temp: temp.as_mut_ptr(),
+                putchar,
+                getchar,
+            };
+            let f: Fn0 = std::mem::transmute(page as *const ());
+            let rc = f(&mut ctx);
+            let _ = munmap(page as *mut c_void, len);
+            Ok(rc)
+        }
+    }
+
+    /// 把任意函数包成「参数从 ECX 进来」的桩，对齐镜像的调用约定
+    /// （`call __bf_putchar` 前 EDX 里放的是偏移、ECX 里放的是字符）
+    pub fn hook_from_sysv(f: usize) -> usize {
+        let page = map_rwx(PAGE).expect("mmap for hook stub failed");
+        let stub: [u8; 14] = [
+            0x89, 0xCF, // mov edi, ecx
+            0x48, 0xB8, // mov rax, imm64
+            0, 0, 0, 0, 0, 0, 0, 0, // 目标地址（下面填）
+            0xFF, 0xE0, // jmp rax
+        ];
+        unsafe {
+            std::ptr::copy_nonoverlapping(stub.as_ptr(), page, stub.len());
+            std::ptr::copy_nonoverlapping(
+                (f as u64).to_le_bytes().as_ptr(),
+                page.add(4),
+                8,
+            );
+        }
+        page as usize
+    }
+
+    /// 无参版本（getchar）
+    pub fn hook_from_sysv0(f: usize) -> usize {
+        let page = map_rwx(PAGE).expect("mmap for hook stub failed");
+        let stub: [u8; 12] = [
+            0x48, 0xB8, // mov rax, imm64
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0xFF, 0xE0, // jmp rax
+        ];
+        unsafe {
+            std::ptr::copy_nonoverlapping(stub.as_ptr(), page, stub.len());
+            std::ptr::copy_nonoverlapping((f as u64).to_le_bytes().as_ptr(), page.add(2), 8);
+        }
+        page as usize
+    }
+}
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub use imp::{ensure_console, hook_from_sysv, hook_from_sysv0, run_with};
+
+/// Windows 上 `extern "system"` 就是 Win64 调用约定，参数本来就在 ECX，不用包
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn hook_from_sysv(f: usize) -> usize {
+    f
+}
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn hook_from_sysv0(f: usize) -> usize {
+    f
+}
+
 /// 承载进程提供给镜像的控制台 I/O 函数地址（控制台 lib 的两个槽）。
 /// 实现走 Windows 原生控制台 API（GetStdHandle + WriteFile/ReadFile），
 /// 不经过 CRT 的 FILE* 缓冲，也不依赖 Rust 的 println 通路。
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn host_hooks() -> (usize, usize) {
     (
-        imp::native_putchar as usize,
-        imp::native_getchar as usize,
+        imp::native_putchar as *const () as usize,
+        imp::native_getchar as *const () as usize,
     )
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+/// Linux 版：两个桩就是裸 `write(2)` / `read(2)` 系统调用
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub fn host_hooks() -> (usize, usize) {
+    imp::hooks()
+}
+
+#[cfg(not(all(any(windows, unix), target_arch = "x86_64")))]
 pub fn host_hooks() -> (usize, usize) {
     (0, 0)
 }
@@ -531,9 +754,16 @@ pub fn run(code: &[u8]) -> Result<i32, String> {
     run_with(code, put, get)
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+/// Linux 上同理，只是宿主桩换成了系统调用
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub fn run(code: &[u8]) -> Result<i32, String> {
+    let (put, get) = host_hooks();
+    run_with(code, put, get)
+}
+
+#[cfg(not(all(any(windows, unix), target_arch = "x86_64")))]
 pub fn run(_code: &[u8]) -> Result<i32, String> {
-    Err("machine code backend needs Windows x86-64".to_string())
+    Err("machine code backend needs x86-64 (Windows or Linux)".to_string())
 }
 
 #[cfg(test)]
@@ -592,8 +822,8 @@ mod tests {
     }
 }
 
-/// 真跑机器码（只在 Windows x86-64 上验证）
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+/// 真跑机器码（Windows 与 Linux 的 x86-64 都验证；两边只有宿主桩不同）
+#[cfg(all(test, target_arch = "x86_64", any(windows, unix)))]
 mod run_tests {
     use super::*;
     use crate::compile;
@@ -621,17 +851,22 @@ mod run_tests {
         }
     }
 
+    /// 把测试自己的假控制台包成镜像能调的桩（Linux 要把 EDI 换到 ECX 那侧）
+    fn fake_hooks(put: extern "system" fn(i32) -> i32, get: extern "system" fn() -> i32) -> (usize, usize) {
+        (
+            hook_from_sysv(put as *const () as usize),
+            hook_from_sysv0(get as *const () as usize),
+        )
+    }
+
     fn run_bf(src: &[u8]) -> Vec<u8> {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         OUT.lock().unwrap().clear();
         let ops = compile(src).unwrap();
         // 控制台 lib 的槽里填测试自己的假控制台，别往真 stdout 写
-        let a = assemble_with(
-            &ops,
-            put as *const () as usize,
-            get as *const () as usize,
-        );
-        run_with(&a.code, put as *const () as usize, get as *const () as usize).unwrap();
+        let (p, g) = fake_hooks(put, get);
+        let a = assemble_with(&ops, p, g);
+        run_with(&a.code, p, g).unwrap();
         let got = OUT.lock().unwrap().clone();
         got
     }
@@ -642,17 +877,9 @@ mod run_tests {
         OUT.lock().unwrap().clear();
         *IN.lock().unwrap() = input.to_vec();
         let ops = compile(src).unwrap();
-        let a = assemble_with(
-            &ops,
-            put as *const () as usize,
-            get_seq as *const () as usize,
-        );
-        run_with(
-            &a.code,
-            put as *const () as usize,
-            get_seq as *const () as usize,
-        )
-        .unwrap();
+        let (p, g) = fake_hooks(put, get_seq);
+        let a = assemble_with(&ops, p, g);
+        run_with(&a.code, p, g).unwrap();
         let got = OUT.lock().unwrap().clone();
         IN.lock().unwrap().clear();
         got
