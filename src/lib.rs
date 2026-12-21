@@ -35,6 +35,7 @@ use std::fmt;
 pub mod coff;
 pub mod conlib;
 pub mod ffi;
+pub mod lerf;
 pub mod mc;
 pub mod obj;
 

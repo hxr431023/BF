@@ -22,8 +22,8 @@
 
 当前实现八条 BF 指令 `+ - > < . , [ ]`，外加 `{ }`（if）、`( )`（做 N 次）两种括号，以及 `+n -n *n /n`、`,N` 和 `,+,` `,-,` `,*,` `,/,` 这些带参数/带运算的写法。
 
-界面与命令行文案**不写死在代码里**，全部存在 `lang\*.lerf` 语言文件：Windows 上由 `lerf.dll` 解析，
-Linux 上（没有 `lerf.dll`）直接按 `<ID>正文<ID/>` 读文本，两边都默认英文、`BFIR_LANG=zh` 切中文。
+界面与命令行文案**不写死在代码里**，全部存在 `lang/*.lerf` 语言文件：优先走外部 `lerf.dll` / `liblerf.so`，
+没有库时用自带的规范解析器（`src/lerf.rs`，按《LERF 语言文件解析器说明》逐条实现），两边都默认英文、`BFIR_LANG=zh` 切中文。
 详见[语言文件](#语言文件-lerf)。
 
 ## 核心设计
@@ -420,12 +420,16 @@ if (bfc_compile((const uint8_t*)src, strlen(src), &ir, &err) == 0) {
 ## 语言文件（LERF）
 
 所有用户可见文字——窗口标题、五个按钮、状态栏、确认框、Help 全文、`--help` / `--check` / 全部错误提示——
-都不在代码里，而是存在语言文件中，运行时由 `lerf.dll` 读取。
+都不在代码里，而是存在语言文件中。读取有两条通路，按优先级：
+
+1. **外部动态库**：Windows `lerf.dll`、Linux `liblerf.so`（有就用，随包分发）；
+2. **程序自带的规范解析器** `src/lerf.rs`（`bf_ir::lerf`）——按《LERF 语言文件解析器说明》逐条实现，
+   `parse_lerf_file` / `load_lerf_table` / `lerf_lookup` 的语义全部对齐，Windows 与 Linux 共用同一份代码。
 
 ```
 dist\
 ├── BFText.exe
-├── lerf.dll            # LERF 解析器（外部依赖，随包分发）
+├── lerf.dll            # 可选：外部 LERF 解析器（缺了就用自带解析器）
 └── lang\
     ├── en.lerf         # 英文（默认）
     └── zh.lerf         # 中文
@@ -437,37 +441,55 @@ dist\
 BFText.exe                          # 默认 en
 set BFIR_LANG=zh && BFText.exe      # cmd
 $env:BFIR_LANG='zh'; .\BFText.exe   # PowerShell
+BFIR_LANG=zh ./dist/linux/BFText --help   # Linux
 ```
 
-`BFIR_LANG` 填语言文件名（不含扩展名），也可以填完整路径指向任意 `.lerf`。
+语言白名单**只有 `zh`**：`BFIR_LANG=zh` 是中文，其余一切值（`zh-CN`、`ZH`、空串）都当 `en`——
+这是说明文档 6.8 的真实行为，要 `zh-CN` 生效请在调用方自己归一。
 生效范围包括图形界面与控制台，Help 末尾会显示当前语言。
 
 ### 查找与回退顺序
 
-1. 环境变量 `BFIR_LANG` 指定的文件（相对名则在 `lang\` 下找）
-2. 失败 → `lang\en.lerf`
-3. 还失败 → 程序内置的英文文案表（`lang.rs::builtin`），**任何情况下界面都不会空字**
+1. `<exe>/lang/<code>.lerf`
+2. `<exe>/resources/cmd/<code>.lerf`（说明文档 §3 的标准布局，两种放法都认）
+3. 以上都失败 → 同一批路径下的 `en.lerf`
+4. 还失败 → 程序内置的英文文案表（`lang.rs::builtin`），**任何情况下界面都不会空字**
 
-`lerf.dll` 的查找顺序：`exe 同级` → `exe\tools\` → `%HDLL%\tools\`。
-找不到 DLL 时同样走内置英文表，程序不会启动失败。
+动态库的查找顺序：`exe 同级` → `exe/tools/` → `%HDLL%/tools/`（Linux 找 `liblerf.so`、`lerf.so`）。
+找不到库不影响语言功能——自带解析器顶上。
 
-### 语言文件格式要点
+### 文件格式（严格按《LERF 语言文件解析器说明》）
 
 ```
-LERF.;utf8          ← 第 1 行魔数（UTF-8 无 BOM，带 BOM 会识别失败）
-icon_bfir           ← 第 2 行图标名
-                    ← 第 3 行（单个空格占位即可）
-0                   ← 第 4 行状态：0 正常 / 1 校验通过 / -1 出错
-# 按钮              ← # 开头是注释
-<1>Compile<1/>      ← 数据行：<ID>文本<ID/>
-<5>Compile OK — {0} IR instructions · saved {1}<5/>
+LERF.utf8            ← 1 魔数行（不校验）
+BF.V0.8.0            ← 2 版本串  <产品名>.V<主>.<次>.<修订>（不校验）
+0                    ← 3 占位行（不校验）
+# ---- 按钮 ----      ← # 在行首 = 注释
+<1>Compile<1>        ← 条目·原生形态：<id>正文<id>（尾部再写一遍 <id> 当终止符）
+msg.ok=成功           ← 条目·兼容形态：key=value
 ```
 
-- **行首不能有空格或 Tab**，ID 是数字字符串、`001` ≠ `1`
-- 值**不 trim、不转义、不支持多行**，所以值里能直接写 `>` `<`（不要写成 `&gt;`）
-- 值里也不能出现自己的闭标签 `<ID/>`
-- 同 ID 出现多次，后面的覆盖前面的
-- `{0}` `{1}` 是占位符，由程序填值（`lang::fmt`）
+条目行的解析算法（逐字对应实现）：
+
+- `line[0] == '<'`：`id` = 第一个 `<` 与第一个 `>` 之间的原文，**空格原样保留**
+  （`< msg.ok>成功< msg.ok>` 的 id 是 `" msg.ok"`，查 `msg.ok` 查不到）；
+  `正文` = `>` 之后到行尾；正文里 `rfind("<id>")` 命中就**从最后一次出现处截断**；
+- 否则：`=` 必须不在行首（`=value` 整行丢弃），`key` / `value` 原样取出（键名两侧空格也算键名一部分）；
+- 空行跳过；`#` 只在行首算注释，行中 `#` 属于正文；CRLF 去掉行尾 `\r`；
+- 正文可以是空串；**不支持转义、多行值、引号**，正文就是一整行剩余部分；
+- 重复 id → 后出现的覆盖先出现的（不是报错，也不保留第一条）；
+- `<id`（缺 `>`）整行丢弃；头三行完全不校验（写成 `LERF.utf16` 也照跑）；
+- **零条目 = 解析失败**（`None`）——返回成功只代表「至少一条」，不代表文件头合规；
+- 不校验 id 字符集、不校验重复、不限正文字长。
+
+`{0}` `{1}` 是占位符，由程序填值（`lang::fmt`）。值里能直接写 `>` `<`（不要写成 `&gt;`），
+但不要写自己的尾部标记 `<同id>`，否则从那之后的内容会被截掉。
+
+### 与「库直接返回 id」的差别
+
+规范里 `lerf_lookup` 未命中是**原样返回 id 本身**，且**不做逐条回落**（zh 表缺某条不会去 en 里找）。
+本程序在这之上多留了一层：库/文件里没有这条 id → 用 `builtin()` 的内置英文 → 最后才退化成 id，
+所以界面上不会冒出 `88` 这种裸数字。中英两份文件仍要求 ID 一一对齐。
 
 ### ID 分段
 
@@ -476,22 +498,29 @@ icon_bfir           ← 第 2 行图标名
 | `1`–`3`、`201`–`202` | 五个按钮里的主按钮与两段流水线按钮 |
 | `4`–`13` | 状态栏、编译结果、Clear IR 确认框 |
 | `50` | 窗口标题 |
-| `60`–`84` | Help 对话框（`61`–`69`、`81`、`83`、`84` 是各指令含义，`70`–`79` 是按钮与命令行，`82` 是 Jz/Jnz 说明，`80` 显示当前语言） |
+| `60`–`91` | Help 对话框（`61`–`69`、`81`、`83`–`88` 是各指令与数字参数含义，`70`–`80` 是按钮、命令行与 IR 格式，`82` 是 Jz/Jnz 说明，`80` 显示当前语言） |
+| `92`–`99` | 命令行运行 / 机器码输出 / 控制台标题 |
 | `100`–`111` | `--help` 全文 |
-| `112`–`120` | 命令行错误与成功提示 |
+| `112`–`123` | 命令行错误与成功提示 |
+| `203`–`208` | Assemble / Pack & Run 的状态栏与说明 |
 
-中英两份文件都是 **67 个键**，ID 一一对应；加文案时两边一起加，否则缺的那边会回退内置英文。
+中英两份文件都是 **86 个键**，ID 一一对应；加文案时两边一起加，否则缺的那边回退内置英文。
 
 ### 校验语言文件
 
+```bash
+cargo test lerf                      # 14 项规范测试：空格 id、rfind 截断、重复覆盖、=value 丢弃、CRLF、BOM…
+BFIR_LANG=zh ./dist/linux/BFText --help   # 中文，走自带解析器
+```
+
 ```powershell
-# 用 lerf.dll 自己检查，返回 key_count 与 validate
+# Windows 上也可以直接问 lerf.dll：key_count / validate
 Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;
-public class L{[DllImport("C:\\wpjc\\md\\dist\\HDLL\\tools\\lerf.dll")]
+public class L{[DllImport("C:\\wpjc\\my bf\\dist\\lerf.dll")]
 public static extern int lerf_key_count(string p);
-[DllImport("C:\\wpjc\\md\\dist\\HDLL\\tools\\lerf.dll")]
+[DllImport("C:\\wpjc\\my bf\\dist\\lerf.dll")]
 public static extern int lerf_validate(string p);}'
-[L]::lerf_key_count('C:\wpjc\my bf\lang\en.lerf')   # 期望 56
+[L]::lerf_key_count('C:\wpjc\my bf\lang\en.lerf')   # 期望 86
 [L]::lerf_validate('C:\wpjc\my bf\lang\en.lerf')    # 期望 1
 ```
 
@@ -542,8 +571,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 （`syscall` 指令，`rax=1` 写出、`rax=0` 读入）。指令体两边逐字节相同，`.o` 还是同一套标准 COFF ——
 二进制层面一致，差的只是"谁来提供那两个 I/O 地址"。
 
-`lerf.dll` 是 Windows 二进制，Linux 上没有它时 `src/lang.rs` 会直接按 `<ID>正文<ID/>` 解析
-`lang/*.lerf`，所以 `BFIR_LANG=zh ./dist/linux/BFText --help` 照样出中文；连语言文件都没有才退回内置英文。
+`lerf.dll` 是 Windows 二进制，Linux 上没有它也不影响：`src/lerf.rs` 是**自己实现**的规范解析器，两个平台共用同一份代码，
+所以 `BFIR_LANG=zh ./dist/linux/BFText --help` 照样出中文；连语言文件都没有才退回内置英文。
 
 ## 发布与版本
 
@@ -560,7 +589,7 @@ GitHub 上只有两个标签，各对应一份预发布（`prerelease`）：
 
 ## 已通过验证
 
-`cargo test --release`：**53 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+, ,-, ,*, ,/,` 四种输入运算、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.o` 的 COFF 头/节名/REL32 重定位校验、往返编解码、长符号名进字符串表、旧容器（BFO1/BFO2）拒绝、非 x64 machine 拒绝、缺行报错、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
+`cargo test --release`：**67 项全过**（BF→IR 的语法、数字参数、乘除、`,N` 与 `,+, ,-, ,*, ,/,` 四种输入运算、负偏移、非指令字符忽略、空源、while/if/计数三种括号、嵌套、配对报错、IR 往返与解析；`.o` 的 COFF 头/节名/REL32 重定位校验、往返编解码、长符号名进字符串表、旧容器（BFO1/BFO2）拒绝、非 x64 machine 拒绝、缺行报错、`打包结果 == 一步到位汇编`、**控制台 lib 只在用到 `.`/`,` 时出现**；外加 3 项汇编结构检查 + 5 项**真跑机器码**）。
 
 真机验证：
 
@@ -582,7 +611,7 @@ GitHub 上只有两个标签，各对应一份预发布（`prerelease`）：
 | Help 双语 | 含八条 BF 指令 + `{ }` `( )` + 数字参数 + 三段流水线 + Assemble/Pack & Run 说明（`shot-5-help.png` / `shot-zh-5-help.png`） |
 | 机器码执行（CLI） | `19_hello.bf --run` → stdout `Hello, BF!`，退出码 0 |
 | 机器码执行（输入） | `18_input_add.bf --run` 喂 `A` → 输出 `@`（65 + `getchar` 读到的 -1 = 64） |
-| LERF 语言文件 | `en.lerf` / `zh.lerf` 各 **86** 键（新增 201–208），`lerf_validate=1` |
+| LERF 语言文件 | `en.lerf` / `zh.lerf` 各 **86** 键，原生 `<id>正文<id>` 形态，自带解析器逐条对齐规范 |
 | `BF-IR.dll` + P/Invoke | `bfc_version` 返回 `bfc 0.8.0 (BF-IR)` |
 | 三个 `.lib` | MSVC 14.51 lib.exe 生成：`BF-IR.lib` 2034 B、`IRMC.lib` 2214 B、`MCRT.lib` 2392 B |
 
@@ -591,12 +620,12 @@ Linux（云电脑 Debian 6.6 / rustc 1.100.1，`./build.sh`）：
 | 项 | 结果 |
 |---|---|
 | 构建 | `dist/linux/` 出 `BFText` 333 KB、`libBF-IR.so` 321 KB、`libIRMC.so` 359 KB、`libMCRT.so` 375 KB |
-| `cargo test --release` | **53 项全过**，含 5 项真跑机器码（宿主桩在 Linux 上经 `mov edi, ecx; jmp rax` 桥到 SysV） |
+| `cargo test --release` | **67 项全过**，含 5 项真跑机器码 + 14 项 LERF 规范测试（宿主桩在 Linux 上经 `mov edi, ecx; jmp rax` 桥到 SysV） |
 | Windows 分支没写坏 | `cargo check --target x86_64-pc-windows-msvc` 通过 |
 | CLI 跑程序 | `BFText tests/samples/19_hello.bf --run` → `Hello, BF!` |
 | 输入运算（真终端） | `printf 'AB' \| BFText ,+,. --run` → `0x83`；`,-,` `FC`→`0x03`；`,*,` `!`+2→`B`；`,/,` `X!`→`0x02` |
 | 三段 `.so` 串联 | ctypes：`bfc_compile`（20 行 IR）→ `irmc_emit`（20 个 `.o`）→ `mcrt_pack`（237 B）→ `mcrt_run_file` → 打印 `@` |
-| 中文文案 | `BFIR_LANG=zh BFText --help` → 中文（走 `.lerf` 文本回退，没有 `lerf.dll` 也认） |
+| 中文文案 | `BFIR_LANG=zh BFText --help` → 中文（走自带规范解析器，没有 `lerf.dll` 也认）；`BFIR_LANG=zh-CN` → 英文（白名单只认 `zh`） |
 | 控制台 I/O 落在 fd 上 | 同一段程序在管道和 `> file` 下都正确（`printf 'AB' \| … > out.bin` 得到 `0x83`），镜像尾 28 字节槽里是 RWX 页里的 `syscall` 桩地址，不经过进程内缓冲 |
 
 ## 目录
@@ -616,6 +645,7 @@ my bf/
 │   ├── obj.rs          # .o 目录与 .bfx 镜像（编解码 / 目录 / 打包 / 运行）
 │   ├── gui.rs          # Win32 图形模式（5 个按钮，三处落盘）
 │   ├── lang.rs         # LERF 读取层：init/t/fmt/code + 内置英文兜底
+│   ├── lerf.rs         # LERF 规范解析器（parse_str/parse_bytes/parse_file/lookup + 14 项测试）
 │   └── main.rs         # 模式分派 + AttachConsole
 ├── irmc/               # IRMC.dll 的 crate（IR → OBJ）
 ├── mcrt/               # MCRT.dll 的 crate（OBJ → BFX + 运行）

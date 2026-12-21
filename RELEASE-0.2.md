@@ -38,9 +38,28 @@ raw `write(2)` / `read(2)` **system calls** — no libc `stdio`, no Rust `printl
   | console I/O | `GetStdHandle` + `WriteFile` / `ReadFile` | `syscall` `write` / `read` |
 
 - No GUI on Linux (`--gui` prints a hint and points at the command line).
-- `lerf.dll` is a Windows binary, so on Linux `src/lang.rs` parses `lang/*.lerf` directly
-  (`<ID>text<ID/>`), meaning `BFIR_LANG=zh ./dist/linux/BFText --help` still speaks Chinese;
-  only when no language file exists at all does it fall back to the built-in English strings.
+- `lerf.dll` is a Windows binary, so Linux does not need it at all: the new in-tree parser
+  (`src/lerf.rs`) handles the language files, and `BFIR_LANG=zh ./dist/linux/BFText --help`
+  still speaks Chinese; only when no language file exists does it fall back to built-in English.
+
+### LERF parser, now spec-conformant
+
+- New module `src/lerf.rs` (part of `bf_ir`) implements `parse_lerf_file` / `load_lerf_table` /
+  `lerf_lookup` **byte for byte as the LERF parser spec describes them**, replacing the earlier
+  minimal `<ID>text<ID/>` reader. Both platforms share the one implementation.
+- `lang/en.lerf` and `lang/zh.lerf` were migrated to the native entry form `<id>body<id>` (and the
+  three-line header `LERF.utf8` / `BF.V0.8.0` / `0`); all **86 keys** per file survived unchanged,
+  verified key by key.
+- Behaviours now matched on purpose, not by accident: ids keep their spaces, `rfind("<id>")`
+  truncates a body from the **last** occurrence, duplicate ids let the later one win, `=value`
+  (equals at byte 0) drops the line, `<id` without `>` drops the line, `#` only starts a comment
+  at line start, bodies may be empty, zero entries means "parse failed", and the language
+  whitelist is exactly `zh` — everything else (`zh-CN`, `ZH`, empty) is `en`.
+- The file lookup also accepts the spec's standard layout `resources/cmd/<lang>.lerf` next to
+  `lang/<lang>.lerf`, and the external `lerf.dll` / `liblerf.so` stays a first-choice reader when
+  present; the in-tree parser is the fallback (and the only reader on Linux).
+- Above the spec, one product-level layer is kept deliberately: a missing id falls back to the
+  compiled-in English table instead of surfacing as a bare id. Both language files stay 86/86.
 
 ### Unchanged by design
 
@@ -50,7 +69,7 @@ raw `write(2)` / `read(2)` **system calls** — no libc `stdio`, no Rust `printl
 
 ## Verification
 
-- `cargo test --release` — **53 passed** on Linux, including the five tests that actually execute
+- `cargo test --release` — **67 passed** on two platforms, including the five tests that execute
   generated machine code (the fake console is bridged from SysV to the image's `rcx`-based calling
   convention with a `mov edi, ecx; jmp rax` stub).
 - `cargo check --target x86_64-pc-windows-msvc` — passes, so the Windows branch is intact.
@@ -108,6 +127,22 @@ BF 0.2 是第一个**同一份源码出两个平台**的版本：用同一份 Ru
   （`<ID>正文<ID/>`），`BFIR_LANG=zh ./dist/linux/BFText --help` 照样出中文；连语言文件都没有才退回
   内置英文。
 
+### LERF 解析器：改为严格对齐规范
+
+- 新模块 `src/lerf.rs`（属于 `bf_ir`）实现 `parse_lerf_file` / `load_lerf_table` / `lerf_lookup`，
+  **逐字对齐《LERF 语言文件解析器说明》**，替换掉早先那个只认 `<ID>正文<ID/>` 的极简读取器；
+  两个平台共用同一份实现。
+- `lang/en.lerf`、`lang/zh.lerf` 迁移成原生条目形态 `<id>正文<id>`，文件头改成规范的三行
+  `LERF.utf8` / `BF.V0.8.0` / `0`；两份文件各 **86 键**，逐条比对确认文案零变化。
+- 以下行为现在是**特意对齐**的，不再是碰巧：id 原样保留空格；`rfind("<id>")` 从**最后一次**出现处
+  截断正文；重复 id 后者覆盖前者；`=value`（`=` 在第 0 字节）整行丢弃；`<id` 缺 `>` 整行丢弃；
+  `#` 只有行首才算注释；正文可以为空串；零条目即解析失败；语言白名单只有 `zh`，其余
+  （`zh-CN`、`ZH`、空串）一律按 `en`。
+- 文件查找额外接受规范里的标准布局 `resources/cmd/<lang>.lerf`（`lang/<lang>.lerf` 仍然优先）；
+  外部 `lerf.dll` / `liblerf.so` 存在时仍是首选读取器，自带解析器负责兜底（Linux 上只有它）。
+- 在规范之上刻意保留一层产品级兜底：某条 id 缺失时回落到编译进程序的内置英文表，而不是把裸 id
+  显示给用户。两份语言文件仍是 86/86 对齐。
+
 ### 刻意不变的
 
 - 一条源码动作对一行 IR，IR 层和机器码层都不做优化。
@@ -116,7 +151,7 @@ BF 0.2 是第一个**同一份源码出两个平台**的版本：用同一份 Ru
 
 ## 验证
 
-- `cargo test --release` —— Linux 上 **53 项全过**，其中 5 项是真跑生成的机器码（测试自己的假控制台
+- `cargo test --release` —— 两平台 **67 项全过**（新增 14 项 LERF 规范测试），其中 5 项是真跑生成的机器码（测试自己的假控制台
   用 `mov edi, ecx; jmp rax` 从 SysV 桥到镜像的 `rcx` 调用约定）。
 - `cargo check --target x86_64-pc-windows-msvc` —— 通过，Windows 分支没写坏。
 - 命令行：`BFText tests/samples/19_hello.bf --run` 打印 `Hello, BF!`；`printf 'AB' | BFText ,+,. --run`

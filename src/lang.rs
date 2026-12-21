@@ -1,17 +1,22 @@
-//! LERF 语言文件：所有界面与命令行文案都存在 `lang\<语言>.lerf` 里，用 `lerf.dll` 读。
+//! LERF 语言文件：所有界面与命令行文案都存在 `lang/<语言>.lerf` 里。
 //!
-//! 查找顺序（第一个能加载的生效）：
-//!   1. `<exe 目录>\lerf.dll`
-//!   2. `<exe 目录>\tools\lerf.dll`
-//!   3. `%HDLL%\tools\lerf.dll`
+//! 两条读取通路，按优先级：
+//!   1. 外部 `lerf` 动态库（Windows `lerf.dll`，Linux `liblerf.so`）；
+//!   2. 本程序自带的规范解析器 [`bf_ir::lerf`]（按《LERF 语言文件解析器说明》逐条实现）。
+//! 两条都拿不到某条文案时，回退到本文件末尾 `builtin()` 里的内置英文。
 //!
-//! 语言文件：`<exe 目录>\lang\<code>.lerf`，`code` 取环境变量 `BFIR_LANG`，默认 `en`。
-//! 没有 DLL 或没有语言文件时，回退到本文件末尾 `builtin()` 里的内置英文，程序照常可用。
+//! 动态库查找顺序（第一个能加载的生效）：`<exe>/lerf.dll`、`<exe>/tools/lerf.dll`、`%HDLL%/tools/lerf.dll`。
+//! 语言文件查找顺序：`<exe>/lang/<code>.lerf`、`<exe>/resources/cmd/<code>.lerf`（后者是
+//! 说明文档 §3 的标准布局），先试当前语言、再试 `en`。
+//!
+//! 语言代码白名单只有 `zh`：`BFIR_LANG=zh` 是中文，其余一切值（`zh-CN`、`ZH`、空）都当 `en`。
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
+
+use bf_ir::lerf::{self, Table};
 
 type LerfLoad = unsafe extern "system" fn(*mut c_void, *const u8) -> i32;
 type LerfGet = unsafe extern "system" fn(*mut c_void, *const u8, *mut u8, i32) -> i32;
@@ -21,8 +26,8 @@ struct Api {
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
-/// 没有 lerf 动态库时，直接按 `<ID>正文<ID/>` 解析出来的表
-static TEXT: OnceLock<Option<Vec<(u32, String)>>> = OnceLock::new();
+/// 用自带规范解析器解析出来的表（动态库缺席、或库里没有这条 id 时生效）
+static TEXT: OnceLock<Option<Table>> = OnceLock::new();
 static CODE: OnceLock<String> = OnceLock::new();
 
 /// 载入动态库：Windows 走 LoadLibraryW，Linux 走 dlopen（同一个 `lerf` 库的两种二进制）
@@ -129,17 +134,20 @@ unsafe fn load_api() -> Option<Api> {
     let get: LerfGet = std::mem::transmute(get_p);
 
     // 载入当前语言文件；失败就再试 en.lerf，还不行就交给内置英文
-    let dir = exe_dir().join("lang");
     let mut loaded = false;
     for c in [code(), "en"] {
-        let path = dir.join(format!("{c}.lerf"));
-        if !path.is_file() {
-            continue;
+        for path in lerf_paths(c) {
+            if !path.is_file() {
+                continue;
+            }
+            let mut bytes = path.to_string_lossy().into_owned().into_bytes();
+            bytes.push(0);
+            if load(ptr::null_mut(), bytes.as_ptr()) == 0 {
+                loaded = true;
+                break;
+            }
         }
-        let mut bytes = path.to_string_lossy().into_owned().into_bytes();
-        bytes.push(0);
-        if load(ptr::null_mut(), bytes.as_ptr()) == 0 {
-            loaded = true;
+        if loaded {
             break;
         }
     }
@@ -150,70 +158,53 @@ unsafe fn load_api() -> Option<Api> {
     Some(Api { get })
 }
 
-/// 启动时调用一次：定语言、挂 DLL、载入语言文件
+/// 启动时调用一次：定语言、挂 DLL、解析语言文件
 pub fn init() {
     let code = std::env::var("BFIR_LANG")
         .ok()
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
+        // 白名单只有 zh，其余一律 en（说明文档 6.8：zh-CN / ZH 都当 en）
+        .map(|s| lerf::normalize_lang(&s).to_string())
         .unwrap_or_else(|| "en".to_string());
     let _ = CODE.set(code);
 
     let api = unsafe { load_api() };
-    if api.is_none() {
-        // 没有 lerf 动态库（Linux 上常见）就直接读 `<ID>正文<ID/>` 的文本
-        let _ = TEXT.set(load_text());
-    }
+    // 表总是自己解析一份：动态库缺失、或库里没有某条 id 时都靠它兜底
+    let _ = TEXT.set(load_text());
     let _ = API.set(api);
 }
 
-/// 语言文件位置：`<exe 目录>/lang/<code>.lerf`
-fn lerf_path(code: &str) -> PathBuf {
-    exe_dir().join("lang").join(format!("{code}.lerf"))
+/// 语言文件的所有候选位置（`lang/` 优先，其次是说明文档 §3 的 `resources/cmd/`）
+fn lerf_paths(code: &str) -> Vec<PathBuf> {
+    let dir = exe_dir();
+    vec![
+        dir.join("lang").join(format!("{code}.lerf")),
+        dir.join("resources").join("cmd").join(format!("{code}.lerf")),
+    ]
 }
 
-/// 先试当前语言，再试 en；都没有就返回 None（交给内置英文）
-fn load_text() -> Option<Vec<(u32, String)>> {
+/// 先试当前语言，再试 en；都没有（或都零条目）就返回 None（交给内置英文）
+fn load_text() -> Option<Table> {
     for c in [code(), "en"] {
-        let p = lerf_path(c);
-        if let Ok(bytes) = std::fs::read(&p) {
-            if let Some(v) = parse_lerf(&bytes) {
-                return Some(v);
+        for p in lerf_paths(c) {
+            if !p.is_file() {
+                continue;
+            }
+            // parse_file 只在「打不开」或「零条目」时返回 None，与说明文档 §2.4 一致
+            if let Some(table) = lerf::parse_file(&p) {
+                return Some(table);
             }
         }
     }
     None
 }
 
-/// 极简 `.lerf` 解析：一行一条 `<ID>正文<ID/>`，其它行（文件头、注释）忽略
-fn parse_lerf(bytes: &[u8]) -> Option<Vec<(u32, String)>> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out: Vec<(u32, String)> = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim_end_matches('\r');
-        if !line.starts_with('<') {
-            continue;
-        }
-        let Some(gt) = line.find('>') else { continue };
-        let key = line[1..gt].trim_start_matches('\\').trim();
-        let Ok(id) = key.parse::<u32>() else { continue };
-        let rest = &line[gt + 1..];
-        let close = format!("<{id}/>");
-        let Some(end) = rest.rfind(&close) else { continue };
-        out.push((id, rest[..end].to_string()));
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
 /// 取一条文案，未命中或未加载时回退内置英文
 pub fn t(id: u32) -> String {
+    let key = id.to_string();
+
     if let Some(api) = API.get().and_then(|a| a.as_ref()) {
-        let key = format!("{id}");
-        let mut id_bytes = key.into_bytes();
+        let mut id_bytes = key.clone().into_bytes();
         id_bytes.push(0);
 
         let mut buf = vec![0u8; 2048];
@@ -230,7 +221,8 @@ pub fn t(id: u32) -> String {
         }
     }
     if let Some(table) = TEXT.get().and_then(|t| t.as_ref()) {
-        if let Some((_, s)) = table.iter().find(|(k, _)| *k == id) {
+        // 规范解析器的语义：未命中原样返回 id，所以这里要自己判「真命中」
+        if let Some(s) = table.get(&key) {
             if !s.is_empty() {
                 return s.clone();
             }
