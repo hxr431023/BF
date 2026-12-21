@@ -84,6 +84,18 @@ fn add_tmp_al(v: &mut Vec<u8>, idx: u32) {
     v.extend_from_slice(&[0x41, 0x00, 0x86]);
     disp(v, idx as isize);
 }
+fn sub_tmp_al(v: &mut Vec<u8>, idx: u32) {
+    v.extend_from_slice(&[0x41, 0x28, 0x86]);
+    disp(v, idx as isize);
+}
+fn movzx_eax_tmp(v: &mut Vec<u8>, idx: u32) {
+    v.extend_from_slice(&[0x41, 0x0F, 0xB6, 0x86]);
+    disp(v, idx as isize);
+}
+fn movzx_ecx_tmp(v: &mut Vec<u8>, idx: u32) {
+    v.extend_from_slice(&[0x41, 0x0F, 0xB6, 0x8E]);
+    disp(v, idx as isize);
+}
 
 /// 一条 IR 指令编出来的一段机器码 —— 这就是一个"目标文件"的正文
 #[derive(Clone, Debug, Default)]
@@ -184,6 +196,27 @@ pub fn assemble_chunks(ops: &[Op]) -> Vec<Chunk> {
             Op::RegAdd { dst, src } => {
                 load_al_tmp(&mut v, src);
                 add_tmp_al(&mut v, dst);
+            }
+            Op::RegSub { dst, src } => {
+                load_al_tmp(&mut v, src);
+                sub_tmp_al(&mut v, dst);
+            }
+            Op::RegMul { dst, src } => {
+                movzx_eax_tmp(&mut v, dst);
+                movzx_ecx_tmp(&mut v, src);
+                v.extend_from_slice(&[0x0F, 0xAF, 0xC1]); // imul eax, ecx
+                store_al_tmp(&mut v, dst);
+            }
+            Op::RegDiv { dst, src } => {
+                movzx_eax_tmp(&mut v, dst);
+                movzx_ecx_tmp(&mut v, src);
+                v.extend_from_slice(&[0x31, 0xD2]); // xor edx, edx
+                v.extend_from_slice(&[0x85, 0xC9]); // test ecx, ecx
+                v.extend_from_slice(&[0x74, 0x04]); // jz  +4  → 除数 0 时结果取 0
+                v.extend_from_slice(&[0xF7, 0xF1]); // div ecx
+                v.extend_from_slice(&[0xEB, 0x02]); // jmp +2  → 存回
+                v.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax
+                store_al_tmp(&mut v, dst);
             }
             Op::StoreReg { off, idx } => {
                 load_al_tmp(&mut v, idx);
@@ -334,11 +367,35 @@ mod imp {
         fn GetProcAddress(h: *mut c_void, name: *const u8) -> *mut c_void;
         fn GetConsoleWindow() -> *mut c_void;
         fn AllocConsole() -> i32;
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn WriteFile(
+            h: *mut c_void,
+            buf: *const u8,
+            n: u32,
+            written: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn ReadFile(
+            h: *mut c_void,
+            buf: *mut u8,
+            n: u32,
+            read: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
     }
 
     const MEM_COMMIT_RESERVE: u32 = 0x1000 | 0x2000;
     const PAGE_EXECUTE_READWRITE: u32 = 0x40;
     const MEM_RELEASE: u32 = 0x8000;
+
+    /// STD_INPUT/OUTPUT/ERROR_HANDLE 的伪句柄：NULL 和 -1 都算无效
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6; // -10
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // -11
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // -12
+
+    fn invalid_handle(h: *mut c_void) -> bool {
+        h.is_null() || h as isize == -1
+    }
 
     /// 图形模式没有控制台时开一个，机器码里的 putchar / getchar 才有地方去
     pub fn ensure_console() {
@@ -368,24 +425,49 @@ mod imp {
         }
     }
 
-    /// 机器码用的 putchar：直接走 Rust 的 stdout（每次冲盘）。
-    /// 不用 msvcrt 的 putchar 是因为它的 FILE* 缓冲在 GUI 子系统进程里
-    /// 经常压根没关联到 fd 1，写出去就静默丢了。
-    pub extern "system" fn rust_putchar(ch: i32) -> i32 {
-        use std::io::Write;
-        let mut o = std::io::stdout();
-        let _ = o.write_all(&[ch as u8]);
-        let _ = o.flush();
-        ch
+    /// 机器码用的 putchar：**系统原生**控制台 —— 直接 `WriteFile` 到 STD_OUTPUT_HANDLE，
+    /// 不经 CRT 的 `FILE*` 缓冲（那套在 GUI 子系统进程里常常没关联到 fd 1）。
+    /// 句柄不可用（GUI 子系统且没 `AllocConsole`）时才退回 Rust 的 stdout。
+    pub extern "system" fn native_putchar(ch: i32) -> i32 {
+        unsafe {
+            let b = [ch as u8];
+            let mut h = GetStdHandle(STD_OUTPUT_HANDLE);
+            if invalid_handle(h) {
+                h = GetStdHandle(STD_ERROR_HANDLE);
+            }
+            let mut written = 0u32;
+            let ok = !invalid_handle(h)
+                && WriteFile(h, b.as_ptr(), 1, &mut written, std::ptr::null_mut()) != 0
+                && written == 1;
+            if !ok {
+                use std::io::Write;
+                let mut o = std::io::stdout();
+                let _ = o.write_all(&b);
+                let _ = o.flush();
+            }
+            ch
+        }
     }
 
-    /// 机器码用的 getchar：读一个字节，读完（或没输入）返回 -1
-    pub extern "system" fn rust_getchar() -> i32 {
-        use std::io::Read;
-        let mut buf = [0u8; 1];
-        match std::io::stdin().read(&mut buf) {
-            Ok(1) => buf[0] as i32,
-            _ => -1,
+    /// 机器码用的 getchar：**系统原生**控制台 —— 直接 `ReadFile` 从 STD_INPUT_HANDLE
+    /// 读一个字节；读到 EOF 或句柄不可用时退回 Rust 的 stdin，仍然拿不到就返回 -1
+    pub extern "system" fn native_getchar() -> i32 {
+        unsafe {
+            let h = GetStdHandle(STD_INPUT_HANDLE);
+            let mut b = [0u8; 1];
+            let mut got = 0u32;
+            if !invalid_handle(h)
+                && ReadFile(h, b.as_mut_ptr(), 1, &mut got, std::ptr::null_mut()) != 0
+                && got == 1
+            {
+                return b[0] as i32;
+            }
+            use std::io::Read;
+            let mut buf = [0u8; 1];
+            match std::io::stdin().read(&mut buf) {
+                Ok(1) => buf[0] as i32,
+                _ => -1,
+            }
         }
     }
 
@@ -426,10 +508,15 @@ mod imp {
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use imp::{ensure_console, msvcrt_hooks, run_with};
 
-/// 承载进程提供给镜像的控制台 I/O 函数地址（控制台 lib 的两个槽）
+/// 承载进程提供给镜像的控制台 I/O 函数地址（控制台 lib 的两个槽）。
+/// 实现走 Windows 原生控制台 API（GetStdHandle + WriteFile/ReadFile），
+/// 不经过 CRT 的 FILE* 缓冲，也不依赖 Rust 的 println 通路。
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn host_hooks() -> (usize, usize) {
-    (imp::rust_putchar as usize, imp::rust_getchar as usize)
+    (
+        imp::native_putchar as usize,
+        imp::native_getchar as usize,
+    )
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -440,11 +527,8 @@ pub fn host_hooks() -> (usize, usize) {
 /// 跑到标准输出/标准输入上（控制台模式，或图形模式临时开出来的控制台）
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn run(code: &[u8]) -> Result<i32, String> {
-    run_with(
-        code,
-        imp::rust_putchar as usize,
-        imp::rust_getchar as usize,
-    )
+    let (put, get) = host_hooks();
+    run_with(code, put, get)
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -527,6 +611,16 @@ mod run_tests {
         -1
     }
 
+    static IN: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+    extern "system" fn get_seq() -> i32 {
+        let mut q = IN.lock().unwrap();
+        if q.is_empty() {
+            -1
+        } else {
+            q.remove(0)
+        }
+    }
+
     fn run_bf(src: &[u8]) -> Vec<u8> {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         OUT.lock().unwrap().clear();
@@ -539,6 +633,28 @@ mod run_tests {
         );
         run_with(&a.code, put as *const () as usize, get as *const () as usize).unwrap();
         let got = OUT.lock().unwrap().clone();
+        got
+    }
+
+    /// 喂一段输入（每个元素是 getchar 的返回值）再跑
+    fn run_bf_with_input(src: &[u8], input: &[i32]) -> Vec<u8> {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        OUT.lock().unwrap().clear();
+        *IN.lock().unwrap() = input.to_vec();
+        let ops = compile(src).unwrap();
+        let a = assemble_with(
+            &ops,
+            put as *const () as usize,
+            get_seq as *const () as usize,
+        );
+        run_with(
+            &a.code,
+            put as *const () as usize,
+            get_seq as *const () as usize,
+        )
+        .unwrap();
+        let got = OUT.lock().unwrap().clone();
+        IN.lock().unwrap().clear();
         got
     }
 
@@ -575,5 +691,26 @@ mod run_tests {
     fn input_sum_uses_temporaries() {
         // ,+, 的临时变量路径：没有输入时 getchar 返回 -1，和是 -2 & 0xFF = 254
         assert_eq!(run_bf(b",+,."), &[254]);
+    }
+
+    #[test]
+    fn input_operators_run() {
+        // 3 + 4 = 7
+        assert_eq!(run_bf_with_input(b",+,.", &[3, 4]), &[7]);
+        // 9 - 4 = 5
+        assert_eq!(run_bf_with_input(b",-,.", &[9, 4]), &[5]);
+        // 4 - 9 = -5 & 0xFF = 251
+        assert_eq!(run_bf_with_input(b",-,.", &[4, 9]), &[251]);
+        // 3 * 4 = 12
+        assert_eq!(run_bf_with_input(b",*,.", &[3, 4]), &[12]);
+        // 200 * 3 = 600 & 0xFF = 88
+        assert_eq!(run_bf_with_input(b",*,.", &[200, 3]), &[88]);
+        // 9 / 4 = 2（向下取整）
+        assert_eq!(run_bf_with_input(b",/,.", &[9, 4]), &[2]);
+        // 除数为 0：结果取 0，不炸 #DE
+        assert_eq!(run_bf_with_input(b",/,.", &[9, 0]), &[0]);
+        // 结果照旧落在累计偏移那一格
+        assert_eq!(run_bf_with_input(b">,-,<.", &[8, 3]), &[0]);
+        assert_eq!(run_bf_with_input(b">,-,.", &[8, 3]), &[5]);
     }
 }

@@ -77,6 +77,21 @@ pub enum Op {
         dst: u32,
         src: u32,
     },
+    /// `_dst - _src`
+    RegSub {
+        dst: u32,
+        src: u32,
+    },
+    /// `_dst * _src`（按 8 位取模）
+    RegMul {
+        dst: u32,
+        src: u32,
+    },
+    /// `_dst / _src`（向下取整；`_src` 为 0 时结果为 0）
+    RegDiv {
+        dst: u32,
+        src: u32,
+    },
     /// 把特殊变量 `_idx` 写进偏移 off 的格子
     StoreReg {
         off: isize,
@@ -105,6 +120,9 @@ impl fmt::Display for Op {
             Op::Read { off } => write!(f, "Read({off})"),
             Op::ReadReg { idx } => write!(f, "Read(_{idx})"),
             Op::RegAdd { dst, src } => write!(f, "_{dst} + _{src}"),
+            Op::RegSub { dst, src } => write!(f, "_{dst} - _{src}"),
+            Op::RegMul { dst, src } => write!(f, "_{dst} * _{src}"),
+            Op::RegDiv { dst, src } => write!(f, "_{dst} / _{src}"),
             Op::StoreReg { off, idx } => write!(f, "Store({off}, _{idx})"),
             Op::Jz { off, target } => write!(f, "Jz({off}, {target:04})"),
             Op::Jnz { off, target } => write!(f, "Jnz({off}, {target:04})"),
@@ -183,6 +201,20 @@ fn emit_read_sum(ops: &mut Vec<Op>, off: isize, k: u32) {
     ops.push(Op::StoreReg { off, idx: 1 });
 }
 
+/// `,X,` 的展开（X 是 `+ - * /`）：读两个字符到 `_1` `_2`，
+/// 在 `_1` 上算出 `_1 X _2`，再写回偏移 off 的格子
+fn emit_read_combine(ops: &mut Vec<Op>, off: isize, op: u8) {
+    ops.push(Op::ReadReg { idx: 1 });
+    ops.push(Op::ReadReg { idx: 2 });
+    ops.push(match op {
+        b'-' => Op::RegSub { dst: 1, src: 2 },
+        b'*' => Op::RegMul { dst: 1, src: 2 },
+        b'/' => Op::RegDiv { dst: 1, src: 2 },
+        _ => Op::RegAdd { dst: 1, src: 2 },
+    });
+    ops.push(Op::StoreReg { off, idx: 1 });
+}
+
 // ---------------------------------------------------------------- 编译
 
 /// BF 源码 -> IR 指令表
@@ -241,13 +273,15 @@ pub fn compile(src: &[u8]) -> Result<Vec<Op>, String> {
 
             b'.' => ops.push(Op::Print { off: cur }),
 
-            // ---------------- 逗号：`,` 读 1 个；`,N` 读 N 个相加；`,+,` 同 `,2`
+            // ---------------- 逗号：`,` 读 1 个；`,N` 读 N 个相加；
+            // `,+,` `,-,` `,*,` `,/,` 读两个，按中间那个运算符合成后写进当前格
             b',' => {
-                // `,+,` —— “输入加输入”：读两次，和写进当前格
-                if matches!(src.get(i + 1), Some(b'+')) && matches!(src.get(i + 2), Some(b',')) {
-                    emit_read_sum(&mut ops, cur, 2);
-                    i += 3; // 跳过 `,` `+` `,` 三个字节
-                    continue;
+                if let (Some(&mid), Some(&next)) = (src.get(i + 1), src.get(i + 2)) {
+                    if next == b',' && matches!(mid, b'+' | b'-' | b'*' | b'/') {
+                        emit_read_combine(&mut ops, cur, mid);
+                        i += 3; // 跳过 `,` X `,` 三个字节
+                        continue;
+                    }
                 }
                 let (n, ni) = read_num(src, i + 1);
                 i = ni;
@@ -402,13 +436,26 @@ pub fn parse_op(line: &str) -> Result<Op, String> {
         });
     }
 
-    // 特殊变量累加: _1 + _2
+    // 特殊变量四则: _1 + _2 / _1 - _2 / _1 * _2 / _1 / _2
     if line.starts_with('_') {
-        let (dst, rest) = line.split_once('+').ok_or("needs '_dst + _src'")?;
-        return Ok(Op::RegAdd {
-            dst: parse_reg(dst)?,
-            src: parse_reg(rest)?,
-        });
+        for (ch, ctor) in [
+            ('+', 0u8),
+            ('-', 1),
+            ('*', 2),
+            ('/', 3),
+        ] {
+            if let Some((dst, rest)) = line.split_once(ch) {
+                let dst = parse_reg(dst)?;
+                let src = parse_reg(rest)?;
+                return Ok(match ctor {
+                    0 => Op::RegAdd { dst, src },
+                    1 => Op::RegSub { dst, src },
+                    2 => Op::RegMul { dst, src },
+                    _ => Op::RegDiv { dst, src },
+                });
+            }
+        }
+        return Err("needs '_dst OP _src' with OP in + - * /".to_string());
     }
 
     let open = line.find('(').ok_or("missing '('")?;
@@ -571,18 +618,32 @@ mod tests {
     }
 
     #[test]
-    fn read_two_by_plus_form() {
-        // `,+,` 和 `,2` 编译结果完全一样
+    fn read_two_by_operator_form() {
+        // `,X,`：读两个字符，按中间那个运算符合成，再写进当前格
         assert_eq!(ir(",+,"), ir(",2"));
         assert_eq!(
             ir(",+,"),
             "0000  Read(_1)\n0001  Read(_2)\n0002  _1 + _2\n0003  Store(0, _1)"
         );
+        assert_eq!(
+            ir(",-,"),
+            "0000  Read(_1)\n0001  Read(_2)\n0002  _1 - _2\n0003  Store(0, _1)"
+        );
+        assert_eq!(
+            ir(",*,"),
+            "0000  Read(_1)\n0001  Read(_2)\n0002  _1 * _2\n0003  Store(0, _1)"
+        );
+        assert_eq!(
+            ir(",/,"),
+            "0000  Read(_1)\n0001  Read(_2)\n0002  _1 / _2\n0003  Store(0, _1)"
+        );
         // 偏移照样跟着走
         assert_eq!(
-            ir(">,+,<"),
-            "0000  Read(_1)\n0001  Read(_2)\n0002  _1 + _2\n0003  Store(1, _1)"
+            ir(">,-,<"),
+            "0000  Read(_1)\n0001  Read(_2)\n0002  _1 - _2\n0003  Store(1, _1)"
         );
+        // 中间不是四则运算符就不是 `,X,`：两个逗号各读一次
+        assert_eq!(ir(",x,"), "0000  Read(0)\n0001  Read(0)");
     }
 
     #[test]
@@ -774,6 +835,11 @@ mod tests {
             "+[{+}](.)",
             "+5*3>+8/4,3",
             ",5",
+            ",+,",
+            ",-,",
+            ",*,",
+            ",/,",
+            ",+,*3",
         ] {
             let ops = compile(src.as_bytes()).unwrap();
             let text = to_ir_text(&ops);

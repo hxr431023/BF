@@ -1,6 +1,6 @@
-# HXR 0.1 — pre-release
+# BF 0.1 — pre-release
 
-**HXR** is a lightweight Brainfuck toolchain written in Rust with zero third-party dependencies. Source goes through three separate stages — BF → IR → OBJ → BFX — and every stage is its own DLL, so the compiler can be embedded, scripted, or driven from the GUI.
+**BF** is a lightweight Brainfuck toolchain written in Rust with zero third-party dependencies. Source goes through three separate stages — BF → IR → OBJ → BFX — and every stage is its own DLL, so the compiler can be embedded, scripted, or driven from the GUI.
 
 Built from the 0.8.0 sources in this repository. Published as `0.1` because the pipeline shape is the part being announced, not the internal build number.
 
@@ -12,13 +12,14 @@ Built from the 0.8.0 sources in this repository. Published as `0.1` because the 
 | Assemble | `IRMC.dll` (`irmc`) | IR → **one `.o` object file per instruction**, written straight to disk as it goes |
 | Pack & run | `MCRT.dll` (`mcrt`) | `.o` directory → `.bfx` image, then optionally runs it |
 
-Because objects land on disk one by one, a syntax or jump error surfaces at the exact instruction that caused it, and the directory of objects *is* the target file set. Packing links them and, only when `Print` / `Read` are used, appends a fixed 28-byte console lib (`FF 25` thunks + two host function slots) to the end of the image — so the console capability travels with the program.
+Because objects land on disk one by one, a syntax or jump error surfaces at the exact instruction that caused it, and the directory of objects *is* the target file set. Packing links them and, only when `Print` / `Read` are used, appends a fixed 28-byte console lib (`FF 25` thunks + two host function slots, filled with native `GetStdHandle` + `WriteFile`/`ReadFile`) to the end of the image — so the console capability travels with the program.
 
 ## Language features
 
 - The 8 classic instructions `+ - > < . , [ ]`
 - `{ }` as `if`, `( )` as "do N times", sharing one bracket stack with `[ ]` and reporting mismatched closes with a byte offset
-- Numeric arguments on every instruction: `+5`, `-3`, `*3`, `/4`, `,2`, `,+,`
+- Numeric arguments on every instruction: `+5`, `-3`, `*3`, `/4`, `,2`
+- Four read-and-combine forms: `,+,` `,-,` `,*,` `,/,` — read two characters and store `a+b`, `a-b`, `a*b`, `a/b` (floor; a zero divisor yields 0) into the current cell
 - `>` and `<` emit **no instruction at all** — they only accumulate a static offset; all reads and writes are addressed by that offset
 - `[` / `]` become a `Jz` / `Jnz` pair with absolute line-number targets; no labels, no relative jumps
 - No IR-level optimisation by design: `+++--` stays five instructions so every IR line maps back to one source character
@@ -64,9 +65,9 @@ Pre-release: interfaces, the `.pic` IR text format and the `.bfx` image layout m
 
 ---
 
-# HXR 0.1 — 预发布
+# BF 0.1 — 预发布
 
-**HXR** 是用 Rust 写的轻量 Brainfuck 工具链，零第三方依赖。源码走三段彼此独立的阶段 —— BF → IR → OBJ → BFX —— 每一段都是一个独立 DLL，所以这套编译器既能嵌进别的程序，也能被脚本调用，也能由图形界面驱动。
+**BF** 是用 Rust 写的轻量 Brainfuck 工具链，零第三方依赖。源码走三段彼此独立的阶段 —— BF → IR → OBJ → BFX —— 每一段都是一个独立 DLL，所以这套编译器既能嵌进别的程序，也能被脚本调用，也能由图形界面驱动。
 
 本版本由仓库里 0.8.0 的源码构建。对外发成 `0.1`，因为这次要公布的是流水线形态，不是内部构建号。
 
@@ -78,13 +79,13 @@ Pre-release: interfaces, the `.pic` IR text format and the `.bfx` image layout m
 | 汇编 | `IRMC.dll`（`irmc`） | IR → **每条指令一个 `.o` 目标文件**，边汇编边落盘 |
 | 打包运行 | `MCRT.dll`（`mcrt`） | `.o` 目录 → `.bfx` 镜像，按需直接运行 |
 
-因为目标文件是一个个写到磁盘上的，语法错或跳转错会停在真正出问题的那条指令上，而那一整个目录就是目标文件集合。打包时把它们链接起来，并且**只有**用到 `Print` / `Read` 时，才在镜像末尾追加固定 28 字节的控制台 lib（`FF 25` 跳板 + 两个宿主函数槽）—— 控制台能力跟着程序走。
+因为目标文件是一个个写到磁盘上的，语法错或跳转错会停在真正出问题的那条指令上，而那一整个目录就是目标文件集合。打包时把它们链接起来，并且**只有**用到 `Print` / `Read` 时，才在镜像末尾追加固定 28 字节的控制台 lib（`FF 25` 跳板 + 两个槽，槽里是原生 `GetStdHandle` + `WriteFile`/`ReadFile` 实现的地址）—— 控制台能力跟着程序走。
 
 ## 语言特性
 
 - 经典八条指令 `+ - > < . , [ ]`
-- `{ }` 当 `if`、`( )` 当「做 N 次」，与 `[ ]` 共用一个括号栈，闭括号不匹配时报出字节偏移
-- 每条指令都能带数字参数：`+5`、`-3`、`*3`、`/4`、`,2`、`,+,`
+- 每条指令都能带数字参数：`+5`、`-3`、`*3`、`/4`、`,2`
+- 四种「读两次再合成」：`,+,` `,-,` `,*,` `,/,` —— 读两个字符，把 `a+b`、`a-b`、`a*b`、`a/b`（向下取整，除数为 0 得 0）写进当前格
 - `>` `<` **不产生任何指令**，只累加静态偏移；所有读写都按这个偏移寻址
 - `[` / `]` 编成一对 `Jz` / `Jnz`，跳转目标是绝对行号；不做标签、不做相对跳转
 - IR 层故意不做任何优化：`+++--` 就是五条指令，保证每条 IR 能对回一个源码字符

@@ -36,7 +36,7 @@ icon_bfir
 <\85>  +n / -n   add or subtract n (n = 1 when omitted)<85/>
 <\86>  *n / /n   multiply / divide this cell by n (8-bit wrap)<86/>
 <\87>  ,N        read N characters, store their sum into this cell<87/>
-<\88>  ,+,       same as ,2 — input plus input<88/>
+<\88>  ,+,  ,-,  ,*,  ,/,   read twice, combine with + - * /, store into this cell<88/>
 <\91>  each + and - is its own instruction, nothing is merged<91/>
 <\70>Compile: IR shown below and saved into the IR folder next to the exe.<70/>
 <\71>Clear IR: deletes the files in the IR, OBJ and MC folders (the folders stay).<71/>
@@ -49,7 +49,7 @@ icon_bfir
 <\78>  +OFF(DELTA)   -OFF(DELTA)   Print(OFF)   Read(OFF)<78/>
 <\82>  Jz(OFF,TARGET)  Jnz(OFF,TARGET)   TARGET = line number<82/>
 <\89>  Mul(OFF,K)   Div(OFF,K)<89/>
-<\90>  Read(_N)   _1 + _2   Store(OFF,_1)   _N = temporaries, not cells<90/>
+<\90>  Read(_N)   _1 + _2   _1 - _2   _1 * _2   _1 / _2   Store(OFF,_1)   _N = temporaries, not cells<90/>
 <\79>  > and < produce no instruction, they only add to OFF.<79/>
 <\80>Language: {0}   (switch with the BFIR_LANG environment variable)<80/>
 # ---- 命令行 ----
@@ -63,7 +63,7 @@ icon_bfir
 <\107>  {0} --version                  version<107/>
 <\108>  {0} --help                     this help<108/>
 <\109>By default this program only compiles. Add --run to execute, --mc to save machine code.<109/>
-<\110>Supported: + - > < . , [ ] { } ( )  with +N -N *N /N ,N<110/>
+<\110>Supported: + - > < . , [ ] { } ( )  with +N -N *N /N ,N  ,+,  ,-,  ,*,  ,/,<110/>
 <\111>Loops: [ ] while, { } if, ( ) count N — built from Jz / Jnz<111/>
 <\112>-o needs a file path<112/>
 <\113>unknown option: {0}<113/>
